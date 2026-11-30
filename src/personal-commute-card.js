@@ -94,9 +94,10 @@ class PersonalCommuteCard extends HTMLElement {
 }
 class PersonalCommuteEditor extends HTMLElement {
   constructor(){super();this.attachShadow({mode:'open'});}
-  setConfig(c){this._config=structuredClone(c);this.render();}
+  // Skip rebuilding the form when Home Assistant echoes back our own change.
+  setConfig(c){this._config=structuredClone(c);if(this._emitted!==undefined && JSON.stringify(c)===this._emitted)return;this.render();}
   set hass(h){this._hass=h;if(!this._form)this.render();else{this._form.hass=h;if(this._preview)this._preview.hass=h;}}
-  emit(){this.dispatchEvent(new CustomEvent('config-changed',{detail:{config:this._config},bubbles:true,composed:true}));}
+  emit(){this._emitted=JSON.stringify(this._config);this.dispatchEvent(new CustomEvent('config-changed',{detail:{config:this._config},bubbles:true,composed:true}));}
   render(){
     const h=this._hass,c=this._config;if(!h||!c)return;
     const people=Object.values(h.states).filter(s=>s.entity_id.startsWith('person.')&&s.attributes.user_id);

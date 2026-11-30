@@ -1,6 +1,6 @@
 /* Personal Room. Self-contained HA custom cards; no network dependencies. */
 (() => {
-  const CARD_VERSION = '1.0.0';
+  const CARD_VERSION = '1.0.1';
   if (!window.__personalRoomCardLogged) {
     window.__personalRoomCardLogged = true;
     console.info(`%c PERSONAL-ROOM-CARD %c ${CARD_VERSION} `, 'color:#fff;background:#3b82f6;font-weight:700', 'color:#3b82f6;background:#fff');
@@ -484,10 +484,14 @@
   }
   class PersonalRoomEditor extends HTMLElement {
     constructor() {super();this.attachShadow({mode:'open'});}
-    setConfig(config) {this._config=config;this._render();}
+    // Home Assistant hands every change straight back through setConfig. When
+    // it is the config this editor just sent, keep the form as it is: rebuilding
+    // it would scroll to the top and drop focus on every keystroke or click.
+    setConfig(config) {this._config=config;if(this._emitted!==undefined && JSON.stringify(config)===this._emitted)return;this._render();}
+    _emit() {this._emitted=JSON.stringify(this._config);this._key=this._editorKey();this.dispatchEvent(new CustomEvent('config-changed',{detail:{config:this._config},bubbles:true,composed:true}));}
     set hass(hass) {this._hass=hass;for(const editor of this._editors || [])editor.hass=hass;if(this._roomPreview)this._roomPreview.hass=hass;if(this._temperatureForm)this._temperatureForm.hass=hass;if(this._readingsForm)this._readingsForm.hass=hass;if(this._householdForm)this._householdForm.hass=hass;this._render();}
     set lovelace(value) {this._lovelace=value;for(const editor of this._editors || [])editor.lovelace=value;}
-    _change(key,value) {this._config={...this._config,[key]:value};this.dispatchEvent(new CustomEvent('config-changed',{detail:{config:this._config},bubbles:true,composed:true}));}
+    _change(key,value) {this._config={...this._config,[key]:value};this._emit();}
     _editorKey() {return JSON.stringify([this._config,Object.values(this._hass?.areas || {}).map(a=>[a.area_id,a.name]),this._selectedRoom]);}
     _roomCardsChanged(target,stack) {
       if(!Array.isArray(stack.cards))return;
@@ -496,7 +500,7 @@
       this._updateRoomPreview();
       // Keep the nested native editor mounted as fields are typed.
       this._key=this._editorKey();
-      this.dispatchEvent(new CustomEvent('config-changed',{detail:{config:this._config},bubbles:true,composed:true}));
+      this._emit();
     }
     _previewConfig() {
       const fallback=this._selectedRoom==='__fallback__',room=this._config.rooms?.[this._selectedRoom];
@@ -596,7 +600,7 @@
       form.schema=[{name:'enabled',selector:{boolean:{}}},{name:'allow_home_fallback',selector:{boolean:{}}},{name:'temperature_entity',selector:{entity:{domain:'sensor',device_class:'temperature'}}},{name:'heater_entity',selector:{entity:{domain:'climate'}}},{name:'fan_entity',selector:{entity:{domain:'fan'}}},{name:'window_entity',selector:{entity:{domain:'binary_sensor'}}},...['cold_below','warm_above','target_temperature'].map(name=>({name,selector:{number:{min:5,max:35,step:0.5,mode:'box'}}}))];
       form.computeLabel=s=>labels[s.name] || s.name;
       form.data={enabled:false,allow_home_fallback:false,cold_below:19,warm_above:25,target_temperature:20,...cfg};
-      form.addEventListener('value-changed',event=>{if(!event.detail.value || typeof event.detail.value!=='object')return;event.stopPropagation();const map=this._config.temperature_suggestions || {};const next={...map,[this._temperatureRoom]:{...map[this._temperatureRoom],...event.detail.value}};form.data=next[this._temperatureRoom];this._config={...this._config,temperature_suggestions:next};this._key=this._editorKey();this.dispatchEvent(new CustomEvent('config-changed',{detail:{config:this._config},bubbles:true,composed:true}));});
+      form.addEventListener('value-changed',event=>{if(!event.detail.value || typeof event.detail.value!=='object')return;event.stopPropagation();const map=this._config.temperature_suggestions || {};const next={...map,[this._temperatureRoom]:{...map[this._temperatureRoom],...event.detail.value}};form.data=next[this._temperatureRoom];this._config={...this._config,temperature_suggestions:next};this._key=this._editorKey();this._emit();});
       panel.append(form);
     }
     _render() {
@@ -634,7 +638,7 @@
       for(const [label,delay,grace,hold] of [['Responsive',10,45,10],['Balanced',30,90,20],['Extra steady',60,180,30]]) {
         const button=el('button',label);button.type='button';button.addEventListener('click',()=>{
           this._config={...this._config,stabilize_room:true,hold_last_room:true,pause_on_interaction:true,room_switch_delay:delay,room_loss_grace:grace,interaction_hold:hold,follow_room_timing:false};
-          this.dispatchEvent(new CustomEvent('config-changed',{detail:{config:this._config},bubbles:true,composed:true}));this._key=null;this._render();
+          this._emit();this._key=null;this._render();
         });presets.append(button);
       }panel.append(presets);
       for(const [key,label,fallback,max,enabled] of [['room_switch_delay','New room must stay detected (seconds)',30,300,'stabilize_room'],['room_loss_grace','Keep last room after signal loss (seconds)',90,600,'hold_last_room'],['interaction_hold','Wait after using a control (seconds)',20,120,'pause_on_interaction']]) {
@@ -674,7 +678,7 @@
         if(v.away_rooms===false)next.away_rooms=false;else delete next.away_rooms;
         if(v.still_on_limit && v.still_on_limit!==8)next.still_on_limit=v.still_on_limit;else delete next.still_on_limit;
         this._config=next;form.data=v;this._key=this._editorKey();
-        this.dispatchEvent(new CustomEvent('config-changed',{detail:{config:this._config},bubbles:true,composed:true}));
+        this._emit();
       });
       panel.append(form);
     }
@@ -841,9 +845,10 @@ class PersonalCommuteCard extends HTMLElement {
 }
 class PersonalCommuteEditor extends HTMLElement {
   constructor(){super();this.attachShadow({mode:'open'});}
-  setConfig(c){this._config=structuredClone(c);this.render();}
+  // Skip rebuilding the form when Home Assistant echoes back our own change.
+  setConfig(c){this._config=structuredClone(c);if(this._emitted!==undefined && JSON.stringify(c)===this._emitted)return;this.render();}
   set hass(h){this._hass=h;if(!this._form)this.render();else{this._form.hass=h;if(this._preview)this._preview.hass=h;}}
-  emit(){this.dispatchEvent(new CustomEvent('config-changed',{detail:{config:this._config},bubbles:true,composed:true}));}
+  emit(){this._emitted=JSON.stringify(this._config);this.dispatchEvent(new CustomEvent('config-changed',{detail:{config:this._config},bubbles:true,composed:true}));}
   render(){
     const h=this._hass,c=this._config;if(!h||!c)return;
     const people=Object.values(h.states).filter(s=>s.entity_id.startsWith('person.')&&s.attributes.user_id);
