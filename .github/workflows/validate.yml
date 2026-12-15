@@ -20,6 +20,11 @@ jobs:
           ./build.sh
           node --check dist/personal-room-card.js
           git diff --exit-code -- dist/
+      - name: Every card renders, at home and away, without errors
+        run: |
+          npm install --no-save playwright@1
+          npx playwright install --with-deps chromium
+          node tests/render.cjs
   hacs:
     runs-on: ubuntu-latest
     steps:

@@ -109,7 +109,9 @@
     _resolveRoom(person, detected, manual) {
       const away=!!person && !['home','unknown','unavailable',''].includes(person.state);
       const fallback=this._config.fallback_area && this._hass.areas?.[this._config.fallback_area] ? this._config.fallback_area : null;
-      const useFallback=!manual && !!fallback && (away || !detected);
+      // Away always shows the away view (every room, what's still on), with or without a fallback room;
+      // a room pinned on this device still wins.
+      const useFallback=!manual && (away || (!!fallback && !detected));
       return {room:manual || (useFallback?fallback:detected),fallback:useFallback,away};
     }
     _track(person) {
