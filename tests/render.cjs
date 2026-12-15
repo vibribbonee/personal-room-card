@@ -25,6 +25,11 @@ function hass(home) {
     st('sensor.kitchen_temperature', '21.4', { device_class: 'temperature', unit_of_measurement: '°C' }),
     st('sensor.alex_phone_battery_level', '64', { device_class: 'battery', unit_of_measurement: '%' }),
     st('sensor.alex_phone_next_alarm', new Date(Date.now() + 8 * 3600e3).toISOString(), { device_class: 'timestamp' }),
+    st('device_tracker.alex_s_macbook', 'home'),
+    st('sensor.alex_s_macbook_battery_level', '80', { device_class: 'battery', unit_of_measurement: '%' }),
+    st('device_tracker.sam_s_ipad', 'home'),
+    st('sensor.sam_s_ipad_battery_level', '55', { device_class: 'battery', unit_of_measurement: '%' }),
+    { ...st('sensor.alex_old_phone_battery_level', 'unavailable', { device_class: 'battery' }), last_changed: '2020-01-01T00:00:00Z' },
     st('calendar.shared', 'off', { friendly_name: 'Shared' }),
     st('todo.alex_list', '2', { friendly_name: "Alex's list" }),
   ];
@@ -33,6 +38,13 @@ function hass(home) {
     'sensor.sam_phone_area': { entity_id: 'sensor.sam_phone_area', device_id: 'd-sam' },
     'device_tracker.alex_phone': { entity_id: 'device_tracker.alex_phone', device_id: 'd-alex' },
     'device_tracker.sam_phone': { entity_id: 'device_tracker.sam_phone', device_id: 'd-sam' },
+    'sensor.alex_phone_battery_level': { entity_id: 'sensor.alex_phone_battery_level', device_id: 'd-alex' },
+    'sensor.alex_phone_next_alarm': { entity_id: 'sensor.alex_phone_next_alarm', device_id: 'd-alex' },
+    'sensor.alex_old_phone_battery_level': { entity_id: 'sensor.alex_old_phone_battery_level', device_id: 'd-alex' },
+    'device_tracker.alex_s_macbook': { entity_id: 'device_tracker.alex_s_macbook', device_id: 'd-alex-mac', platform: 'mobile_app' },
+    'sensor.alex_s_macbook_battery_level': { entity_id: 'sensor.alex_s_macbook_battery_level', device_id: 'd-alex-mac', platform: 'mobile_app' },
+    'device_tracker.sam_s_ipad': { entity_id: 'device_tracker.sam_s_ipad', device_id: 'd-sam-ipad', platform: 'mobile_app' },
+    'sensor.sam_s_ipad_battery_level': { entity_id: 'sensor.sam_s_ipad_battery_level', device_id: 'd-sam-ipad', platform: 'mobile_app' },
     'light.kitchen': { entity_id: 'light.kitchen', area_id: 'kitchen' },
     'light.bedroom': { entity_id: 'light.bedroom', area_id: 'bedroom' },
     'media_player.kitchen': { entity_id: 'media_player.kitchen', area_id: 'kitchen' },
@@ -41,7 +53,11 @@ function hass(home) {
   return {
     user: { id: 'u-alex', name: 'Alex' },
     states: Object.fromEntries(states.map(s => [s.entity_id, s])),
-    entities, devices: { 'd-alex': { id: 'd-alex' }, 'd-sam': { id: 'd-sam' } },
+    entities, devices: {
+      'd-alex': { id: 'd-alex', name: 'Pixel 9a', model: 'Pixel 9a' }, 'd-sam': { id: 'd-sam', name: 'Pixel 8' },
+      'd-alex-mac': { id: 'd-alex-mac', name: 'Alex’s MacBook Pro', model: 'MacBookPro17,1' },
+      'd-sam-ipad': { id: 'd-sam-ipad', name: "Sam's iPad", model: 'iPad7,3' },
+    },
     areas: { kitchen: { area_id: 'kitchen', name: 'Kitchen' }, bedroom: { area_id: 'bedroom', name: 'Bedroom' } },
     config: { location_name: 'Home', time_zone: 'Europe/Amsterdam' },
     locale: { language: 'en' }, language: 'en',
@@ -81,13 +97,16 @@ const CARDS = {
         card.hass = { ...h };
         await new Promise(r => setTimeout(r, 120));
         const root = card.shadowRoot || card;
-        const clone = root.cloneNode ? null : null;
         return [...root.childNodes].filter(n => n.nodeName !== 'STYLE').map(n => n.textContent).join(' ').replace(/\s+/g, ' ').trim();
       }, { tag, config, h: hass(home) });
       console.log(`${home ? 'home' : 'away'} ${tag}: ${text.slice(0, 90)}`);
       if (tag === 'personal-room-card') {
         if (home) assert.match(text, /Kitchen/, 'at home, the room card shows the room you are in');
         else assert.match(text, /Away/, 'away, the room card says so');
+      }
+      if (tag === 'personal-status-pills') {
+        assert.match(text, /Phone 64%.*Laptop 80%/, 'finds your phone and your own named laptop, phone first');
+        assert.doesNotMatch(text, /Tablet|55%|unavailable/, "leaves out someone else's tablet and a device silent for days");
       }
       if (tag === 'personal-birthday-card') assert.match(text, /Sam/, "today's birthday is shown");
     }

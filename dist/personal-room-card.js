@@ -1,6 +1,6 @@
 /* Personal Room. Self-contained HA custom cards; no network dependencies. */
 (() => {
-  const CARD_VERSION = '1.0.1';
+  const CARD_VERSION = '1.1.0';
   if (!window.__personalRoomCardLogged) {
     window.__personalRoomCardLogged = true;
     console.info(`%c PERSONAL-ROOM-CARD %c ${CARD_VERSION} `, 'color:#fff;background:#3b82f6;font-weight:700', 'color:#3b82f6;background:#fff');
@@ -686,6 +686,19 @@
     }
   }
   if (!customElements.get('personal-room-card-editor')) customElements.define('personal-room-card-editor',PersonalRoomEditor);
+  const KINDS=['Phone','Watch','Laptop','Tablet','Headphones','Headset'];
+  /** A short label and icon from what the device is: "Phone" with a phone icon, not "Pixel 9a". */
+  const deviceKind=device=>{
+    const text=`${device.name_by_user || ''} ${device.name || ''} ${device.model || ''}`.toLowerCase();
+    if(device.name_by_user) return {label:device.name_by_user,icon:'mdi:battery'};
+    if(/watch|sm-r|sm-l/.test(text)) return {label:'Watch',icon:'mdi:watch'};
+    if(/ipad|\btab\b|tablet/.test(text)) return {label:'Tablet',icon:'mdi:tablet'};
+    if(/macbook|laptop|book|thinkpad|surface|mac(?:book)?pro/.test(text)) return {label:'Laptop',icon:'mdi:laptop'};
+    if(/quest|vision pro/.test(text)) return {label:'Headset',icon:'mdi:virtual-reality'};
+    if(/buds|airpods|headphone/.test(text)) return {label:'Headphones',icon:'mdi:headphones'};
+    if(/pixel|iphone|galaxy|phone|sm-[asgf]\d|oneplus|fairphone|nothing/.test(text)) return {label:'Phone',icon:'mdi:cellphone'};
+    return {label:device.name || 'Battery',icon:'mdi:battery'};
+  };
   class PersonalStatusPills extends HTMLElement {
     constructor() {super();this.attachShadow({mode:'open'});}
     setConfig(config) {this._config=config;this._key='';this._render();}
@@ -700,12 +713,22 @@
       const person=h.user?.id?Object.values(h.states).find(s=>s.entity_id.startsWith('person.') && s.attributes.user_id===h.user.id):undefined;
       const profile=this._config.profiles?.[person?.entity_id] || {};
       const devices=new Set((person?.attributes.device_trackers || []).map(id=>h.entities?.[id]?.device_id).filter(Boolean));
+      // Your other companion-app devices (laptop, tablet) are rarely trackers of your person, because a tablet left at home
+      // would keep you "home". They are named after you by the app ("Alex's iPad"), so find those too.
+      const names=[person?.attributes.friendly_name,h.user?.name].filter(n=>n && n.length>1).map(n=>n.toLowerCase());
+      for(const entry of Object.values(h.entities || {})) {
+        if(entry.platform!=='mobile_app' || !entry.device_id || !entry.entity_id.startsWith('device_tracker.')) continue;
+        const name=(h.devices?.[entry.device_id]?.name_by_user || h.devices?.[entry.device_id]?.name || '').toLowerCase().replace(/[’`]/g,"'");
+        if(names.some(n=>name.startsWith(n+"'s ") || name.startsWith(n+"s' ") || name.endsWith(' '+n))) devices.add(entry.device_id);
+      }
       const own=Object.values(h.states).filter(s=>devices.has(h.entities?.[s.entity_id]?.device_id));
-      const specs=profile.devices || own.filter(s=>s.entity_id.startsWith('sensor.') && s.attributes.device_class==='battery').map(s=>{
+      const stale=s=>!stateOK(s) && Date.now()-Date.parse(s.last_changed)>86400000;
+      const specs=profile.devices ? profile.devices.map(spec=>spec.label ? spec : {...deviceKind(h.devices?.[h.entities?.[spec.entity]?.device_id] || {}),...spec,label:deviceKind(h.devices?.[h.entities?.[spec.entity]?.device_id] || {}).label}) : own.filter(s=>s.entity_id.startsWith('sensor.') && s.attributes.device_class==='battery' && !stale(s)).map(s=>{
         const deviceId=h.entities[s.entity_id].device_id;
         const charging=own.find(x=>h.entities?.[x.entity_id]?.device_id===deviceId && (h.entities?.[x.entity_id]?.translation_key==='battery_state' || /battery_state(?:_\d+)?$/.test(x.entity_id)));
-        return {entity:s.entity_id,state_entity:charging?.entity_id,label:h.devices?.[deviceId]?.name_by_user || h.devices?.[deviceId]?.name || 'Battery',icon:'mdi:battery'};
-      });
+        const device=h.devices?.[deviceId] || {};
+        return {entity:s.entity_id,state_entity:charging?.entity_id,...deviceKind(device)};
+      }).sort((a,b)=>KINDS.indexOf(a.label)-KINDS.indexOf(b.label));
       const items=specs.map(spec=>{
         const s=h.states[spec.entity], charge=h.states[spec.state_entity]?.state?.toLowerCase().replaceAll(' ','_');
         const full=charge==='full' || charge==='charged', charging=charge==='charging';

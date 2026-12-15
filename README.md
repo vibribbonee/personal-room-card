@@ -53,6 +53,26 @@ What counts as running: lights and fans that are on, media that is on or playing
 | `still_on_limit` | `8` | Tiles shown before "…and N more" |
 | `still_on_exclude` | `[]` | Entities to never list |
 
+## Your devices
+
+`personal-status-pills` needs no configuration. It shows the battery of:
+
+- every device that is a tracker of your `person` (usually your phone and watch);
+- your other companion-app devices, found by the name the app gives them ("Alex's MacBook Pro", "Alex's iPad"), so a tablet doesn't have to be a tracker of yours (which would keep you "home" while it lies on the couch).
+
+Each pill is labelled by what the device is (Phone, Watch, Laptop, Tablet), or by the name you gave the device in Home Assistant. A device that hasn't reported its battery for a day is left out. To choose exactly which devices to show, list them per person:
+
+```yaml
+type: custom:personal-status-pills
+profiles:
+  person.alex:
+    devices:
+      - entity: sensor.alex_phone_battery_level
+        label: Phone          # optional: defaults to the kind of device
+        icon: mdi:cellphone   # optional
+    alarm_entity: sensor.alex_phone_next_alarm   # optional: found on your phone by default
+```
+
 ## Personal agenda
 
 List the calendars everyone shares once, then each person's own calendars and to-do list. The card shows the signed-in person's combined agenda, and their to-do list only while it has open items.
