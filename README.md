@@ -150,6 +150,17 @@ rooms:
 
 All options can be set from the visual editor, including the household and away settings.
 
+Extra cards for some people or rooms go in YAML, under `card_rules`. Each rule matches by `persons`, `users` and `areas` (all optional); `replace: true` shows only its cards. These rules only change what's shown, not who may control what.
+
+```yaml
+card_rules:
+  - persons: [person.alex]
+    areas: [kitchen]
+    cards:
+      - type: tile
+        entity: switch.coffee_machine
+```
+
 ## Development
 
 The cards live in `src/`, one file per card family. Run `./build.sh` to rebuild `dist/personal-room-card.js`, and commit both: CI fails when `dist` is out of date. To release, bump `CARD_VERSION` in `src/personal-room-card.js`, rebuild, and publish a GitHub release `vX.Y.Z`; the Marketplace installs from releases. The browser console shows the loaded version.

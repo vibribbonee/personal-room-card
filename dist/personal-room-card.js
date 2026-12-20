@@ -1,6 +1,6 @@
 /* Personal Room. Self-contained HA custom cards; no network dependencies. */
 (() => {
-  const CARD_VERSION = '1.1.0';
+  const CARD_VERSION = '1.1.1';
   if (!window.__personalRoomCardLogged) {
     window.__personalRoomCardLogged = true;
     console.info(`%c PERSONAL-ROOM-CARD %c ${CARD_VERSION} `, 'color:#fff;background:#3b82f6;font-weight:700', 'color:#3b82f6;background:#fff');
@@ -453,7 +453,7 @@
       const uiKey=JSON.stringify([room,cards]);
       if (uiKey !== this._uiKey) {
         this._uiKey=uiKey; this._children=[]; this._controls.replaceChildren();
-        if (!cards.length) this._controls.append(el('div',room ? 'No controls are assigned to this room yet.' : 'Your room controls will appear here when your room is detected. You can open a room from the top navigation at any time.','empty'));
+        if (!cards.length) this._controls.append(el('div',room ? 'No controls are assigned to this room yet.' : 'Your room shows here once you\'re detected in one.','empty'));
         else {
           this._controls.append(el('div','Loading controls…','empty'));
           const version=uiKey;
@@ -566,7 +566,7 @@
     }
     _roomSettings(panel,areas) {
       panel.append(el('h3','Cards for each room'));
-      panel.append(el('p','Select a room, then use the numbered tabs and + to add cards. Stacks and Conditional cards work here too. Changes are saved with the main Save button.'));
+      panel.append(el('p','Pick a room, then add cards with +.'));
       const configured=Object.keys(this._config.rooms || {});
       if(!this._selectedRoom || (this._selectedRoom!=='__fallback__' && !configured.includes(this._selectedRoom)))this._selectedRoom=configured[0] || '__fallback__';
       const select=el('select');select.setAttribute('aria-label','Edit cards for room');
@@ -579,7 +579,7 @@
       if(this._selectedRoom!=='__fallback__') {
         const remove=el('button','Remove this room');remove.type='button';remove.addEventListener('click',()=>{if(!window.confirm('Remove this room configuration and its cards?'))return;const rooms={...this._config.rooms};delete rooms[this._selectedRoom];this._selectedRoom=null;this._change('rooms',rooms);this._key=null;this._render();});panel.append(remove);
       }
-      panel.append(el('p',this._selectedRoom==='__fallback__'?'Used when away or no stable location is available. Choose the default room below.':'These cards appear when this room is detected. User and time conditions can be added using a Conditional card.'));
+      panel.append(el('p',this._selectedRoom==='__fallback__'?'Used when away or no stable location is available. Choose the default room below.':'Shown when someone is in this room.'));
       this._readingsForm = null;
       if (this._selectedRoom !== '__fallback__') this._roomReadingsSettings(panel, this._selectedRoom);
       const previewLabel=this._selectedRoom==='__fallback__'?'Default / away cards':areas.find(a=>a.area_id===this._selectedRoom)?.name || this._selectedRoom;
@@ -589,7 +589,7 @@
     }
     _temperatureSettings(panel,areas) {
       panel.append(el('h3','Temperature-aware suggestions'));
-      panel.append(el('p','Offer heating or fan controls when the selected room needs them. Nothing runs automatically. Away/unknown people, unavailable sensors and an open/unknown window suppress heating suggestions. A half-degree hysteresis prevents flickering.'));
+      panel.append(el('p','Offer heating or a fan when the room needs it. Nothing runs by itself.'));
       const configured=this._config.temperature_suggestions || {};
       if(!areas.some(a=>a.area_id===this._temperatureRoom))this._temperatureRoom=Object.keys(configured)[0] || areas[0]?.area_id;
       const select=el('select');select.setAttribute('aria-label','Room for temperature suggestions');
@@ -635,7 +635,7 @@
       if(this._config.type==='custom:personal-shortcuts-card')options.unshift(['follow_room_timing','Follow the room card’s switching timings',true]);
       for(const [name,label,fallback] of options) {const row=el('label');const check=el('input');check.type='checkbox';check.disabled=followsTiming && ['stabilize_room','hold_last_room','pause_on_interaction'].includes(name);check.checked=followsTiming && linkedTiming && ['stabilize_room','hold_last_room','pause_on_interaction'].includes(name)?linkedTiming[['stabilize_room','hold_last_room','pause_on_interaction'].indexOf(name)]>0:this._config[name]===undefined?fallback:!!this._config[name];check.addEventListener('change',()=>this._change(name,check.checked));row.append(check,el('span',label));panel.append(row);}
       panel.append(el('h3','Room switching timings'));
-      panel.append(el('p','The separate suggestions card follows the room card’s timings by default. Each viewer still has their own room state. Presets on a suggestions card switch it to independent timing.'));
+      panel.append(el('p','The suggestions card uses these timings unless it has its own.'));
       const presets=el('div');presets.style.cssText='display:flex;gap:8px;flex-wrap:wrap';
       for(const [label,delay,grace,hold] of [['Responsive',10,45,10],['Balanced',30,90,20],['Extra steady',60,180,30]]) {
         const button=el('button',label);button.type='button';button.addEventListener('click',()=>{
@@ -654,12 +654,12 @@
       const fallbackSelect=el('select');fallbackSelect.setAttribute('aria-label','Default room');const noFallback=el('option','No default room');noFallback.value='';fallbackSelect.append(noFallback);
       for(const area of areas) {const o=el('option',area.name);o.value=area.area_id;fallbackSelect.append(o);}fallbackSelect.value=this._config.fallback_area || '';fallbackSelect.addEventListener('change',()=>this._change('fallback_area',fallbackSelect.value || null));panel.append(fallbackSelect);
       this._householdSettings(panel);
-      panel.append(el('p','Advanced YAML: card_rules can match people and rooms. Add a native Conditional card inside either for time, state and other conditions. These display rules do not change Home Assistant permissions.'));
+      panel.append(el('p','More rules (card_rules) are set in YAML; see the README.'));
       this.shadowRoot.append(panel);this._key=this._editorKey();
     }
     _householdSettings(panel) {
       panel.append(el('h3','Household & away'));
-      panel.append(el('p','Who counts as living here, and what the card shows while you are away. Everyone with a login and a tracker counts unless you leave them out here.'));
+      panel.append(el('p','Who lives here, and what shows while you\'re away.'));
       const form=document.createElement('ha-form');this._householdForm=form;form.hass=this._hass;
       form.schema=[
         {name:'household_exclude',selector:{entity:{domain:'person',multiple:true}}},
@@ -1063,7 +1063,7 @@ window.customCards=window.customCards || [];if(!window.customCards.some(c=>c.typ
         }));
 
       add('h3', 'People');
-      add('p', 'Each person sees the shared items plus their own. People without a profile see nothing unless their to-do list is found automatically.');
+      add('p', 'Everyone sees the shared items plus their own.');
       const persons = Object.values(h.states).filter(st => st.entity_id.startsWith('person.') && st.attributes.user_id)
         .sort((a, b) => (a.attributes.friendly_name || '').localeCompare(b.attributes.friendly_name || ''));
       for (const person of persons) {
@@ -1090,7 +1090,7 @@ window.customCards=window.customCards || [];if(!window.customCards.some(c=>c.typ
           }));
         root.append(box);
       }
-      add('p', 'Calendar Card Pro and to-do card options (calendar_card, todo_card) and per-calendar label/accent_color are set in YAML.');
+      add('p', 'More options are set in YAML; see the README.');
       this.shadowRoot.replaceChildren(root);
     }
   }
@@ -1098,7 +1098,7 @@ window.customCards=window.customCards || [];if(!window.customCards.some(c=>c.typ
   if (!customElements.get('personal-agenda-card')) customElements.define('personal-agenda-card', PersonalAgendaCard);
   window.customCards = window.customCards || [];
   if (!window.customCards.some(c => c.type === 'personal-agenda-card'))
-    window.customCards.push({type: 'personal-agenda-card', name: 'Personal Agenda', description: 'The signed-in person’s calendars and to-do list: shared calendars plus each person’s own, from one config.'});
+    window.customCards.push({type: 'personal-agenda-card', name: 'Personal Agenda', description: 'Your calendars and to-do list, plus the shared ones.'});
 })();
 
 /* Personal birthday card: upcoming birthdays of the people you live with, in their own pronouns. */
@@ -1231,7 +1231,7 @@ window.customCards=window.customCards || [];if(!window.customCards.some(c=>c.typ
       });
       const hint = document.createElement('p');
       hint.style.cssText = 'color:var(--secondary-text-color);font-size:13px';
-      hint.textContent = 'Reads each person’s birthday (day-month, optional year, e.g. 16-02-2001) and pronouns (pronoun1/2/3 or “pronouns: he/him”) attributes. Extra people without a login can be added in YAML under extra.';
+      hint.textContent = 'Uses each person\'s birthday and pronouns. Add others in YAML under extra.';
       this._form = f;
       this.shadowRoot.replaceChildren(f, hint);
     }

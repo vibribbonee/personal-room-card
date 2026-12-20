@@ -128,7 +128,7 @@
       });
       const hint = document.createElement('p');
       hint.style.cssText = 'color:var(--secondary-text-color);font-size:13px';
-      hint.textContent = 'Reads each person’s birthday (day-month, optional year, e.g. 16-02-2001) and pronouns (pronoun1/2/3 or “pronouns: he/him”) attributes. Extra people without a login can be added in YAML under extra.';
+      hint.textContent = 'Uses each person\'s birthday and pronouns. Add others in YAML under extra.';
       this._form = f;
       this.shadowRoot.replaceChildren(f, hint);
     }

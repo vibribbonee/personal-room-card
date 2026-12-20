@@ -157,7 +157,7 @@
         }));
 
       add('h3', 'People');
-      add('p', 'Each person sees the shared items plus their own. People without a profile see nothing unless their to-do list is found automatically.');
+      add('p', 'Everyone sees the shared items plus their own.');
       const persons = Object.values(h.states).filter(st => st.entity_id.startsWith('person.') && st.attributes.user_id)
         .sort((a, b) => (a.attributes.friendly_name || '').localeCompare(b.attributes.friendly_name || ''));
       for (const person of persons) {
@@ -184,7 +184,7 @@
           }));
         root.append(box);
       }
-      add('p', 'Calendar Card Pro and to-do card options (calendar_card, todo_card) and per-calendar label/accent_color are set in YAML.');
+      add('p', 'More options are set in YAML; see the README.');
       this.shadowRoot.replaceChildren(root);
     }
   }
@@ -192,5 +192,5 @@
   if (!customElements.get('personal-agenda-card')) customElements.define('personal-agenda-card', PersonalAgendaCard);
   window.customCards = window.customCards || [];
   if (!window.customCards.some(c => c.type === 'personal-agenda-card'))
-    window.customCards.push({type: 'personal-agenda-card', name: 'Personal Agenda', description: 'The signed-in person’s calendars and to-do list: shared calendars plus each person’s own, from one config.'});
+    window.customCards.push({type: 'personal-agenda-card', name: 'Personal Agenda', description: 'Your calendars and to-do list, plus the shared ones.'});
 })();
