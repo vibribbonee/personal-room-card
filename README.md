@@ -1,3 +1,6 @@
+<img src="docs/icon.png" alt="" width="64" height="64" align="right">
+
+
 # Personal Room Card
 
 Dashboard cards that follow whoever is signed in: your room, your devices, your agenda. One dashboard works for everyone in the house.
