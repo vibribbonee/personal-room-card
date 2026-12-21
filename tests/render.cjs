@@ -23,6 +23,7 @@ function hass(home) {
     st('light.bedroom', 'on', { friendly_name: 'Bedroom light', brightness: 90, supported_color_modes: ['brightness'] }),
     st('media_player.kitchen', 'playing', { friendly_name: 'Kitchen speaker' }),
     st('sensor.kitchen_temperature', '21.4', { device_class: 'temperature', unit_of_measurement: '°C' }),
+    st('binary_sensor.kitchen_window', 'on', { device_class: 'window', friendly_name: 'Kitchen window' }),
     st('sensor.alex_phone_battery_level', '64', { device_class: 'battery', unit_of_measurement: '%' }),
     st('sensor.alex_phone_next_alarm', new Date(Date.now() + 8 * 3600e3).toISOString(), { device_class: 'timestamp' }),
     st('device_tracker.alex_s_macbook', 'home'),
@@ -49,6 +50,7 @@ function hass(home) {
     'light.bedroom': { entity_id: 'light.bedroom', area_id: 'bedroom' },
     'media_player.kitchen': { entity_id: 'media_player.kitchen', area_id: 'kitchen' },
     'sensor.kitchen_temperature': { entity_id: 'sensor.kitchen_temperature', area_id: 'kitchen' },
+    'binary_sensor.kitchen_window': { entity_id: 'binary_sensor.kitchen_window', area_id: 'kitchen' },
   };
   return {
     user: { id: 'u-alex', name: 'Alex' },
@@ -68,6 +70,7 @@ const CARDS = {
   'personal-room-card': { room_switch_delay: 0 },
   'personal-shortcuts-card': {},
   'personal-status-pills': {},
+  'personal-for-you-card': {},
   'personal-agenda-card': { calendars: [{ entity: 'calendar.shared' }], people: { 'person.alex': { todo: 'todo.alex_list' } } },
   'personal-birthday-card': {},
   'personal-commute-card': {},
@@ -104,6 +107,11 @@ const CARDS = {
         if (home) assert.match(text, /Kitchen/, 'at home, the room card shows the room you are in');
         else assert.match(text, /Away/, 'away, the room card says so');
       }
+      if (tag === 'personal-room-card' && home) {
+        assert.match(text, /21\.4°C/, "the room's own temperature sensor shows without any setup");
+        assert.match(text, /Window open/, 'an open window shows without any add-on');
+      }
+      if (tag === 'personal-shortcuts-card') assert.strictEqual(await page.evaluate(() => document.body.firstElementChild.hidden), true, 'no shortcuts: no empty box');
       if (tag === 'personal-status-pills') {
         assert.match(text, /Phone 64%.*Laptop 80%/, 'finds your phone and your own named laptop, phone first');
         assert.doesNotMatch(text, /Tablet|55%|unavailable/, "leaves out someone else's tablet and a device silent for days");
@@ -111,6 +119,77 @@ const CARDS = {
       if (tag === 'personal-birthday-card') assert.match(text, /Sam/, "today's birthday is shown");
     }
   }
+  // The settings screen: picking entities is enough, and shortcuts written by hand survive it.
+  const edited = await page.evaluate(async h => {
+    document.body.innerHTML = '';
+    const editor = document.createElement('personal-room-card-editor');
+    const byHand = { id: 'dim', name: 'Dim', entity: 'light.kitchen', domain: 'light', service: 'turn_on', data: { brightness_pct: 25 } };
+    const start = { type: 'custom:personal-room-card', rooms_path: '/x/rooms', stabilize_room: false, rooms: { kitchen: { path: '/x/kitchen', shortcuts: [byHand] } } };
+    const saved = [];
+    editor.addEventListener('config-changed', e => { saved.push(e.detail.config); editor.setConfig(e.detail.config); });
+    editor.setConfig(start); editor.hass = h; document.body.append(editor);
+    const form = name => [...editor.shadowRoot.querySelectorAll('ha-form')].find(f => f.schema.some(s => s.name === name));
+    const change = (name, value) => { const f = form(name); f.dispatchEvent(new CustomEvent('value-changed', { detail: { value: { ...f.data, ...value } } })); };
+    const delay = form('room_switch_delay').data.room_switch_delay;
+    change('fallback_area', { fallback_area: 'bedroom' });
+    change('room', { room: 'kitchen' });
+    change('entities', { entities: ['light.kitchen', 'media_player.kitchen'] });
+    const added = structuredClone(saved.at(-1));
+    change('entities', { entities: [] });
+    const cleared = structuredClone(saved.at(-1));
+    change('show_still_on', { show_still_on: false });
+    change('show_still_on', { show_still_on: true });
+    await new Promise(r => setTimeout(r, 50));
+    return { delay, added, cleared, last: saved.at(-1), byHand, start };
+  }, hass(true));
+  assert.strictEqual(edited.delay, 0, 'switching off smoothing shows as 0 seconds');
+  assert.strictEqual(edited.added.fallback_area, 'bedroom');
+  assert.deepStrictEqual(edited.added.rooms.kitchen, { path: '/x/kitchen', shortcuts: [edited.byHand, { id: 'media_player.kitchen', entity: 'media_player.kitchen' }] }, 'a picked entity is a shortcut; one written by hand keeps its action');
+  assert.deepStrictEqual(edited.cleared.rooms.kitchen, { path: '/x/kitchen' }, 'clearing goes back to automatic');
+  assert.deepStrictEqual(edited.last, { ...edited.start, fallback_area: 'bedroom', rooms: { kitchen: { path: '/x/kitchen' } } }, 'nothing but real changes is written');
+  // A room's own scene is a shortcut without setup, and an empty list of cards means automatic.
+  const auto = await page.evaluate(async h => {
+    document.body.innerHTML = '';
+    const calls = [];
+    h.states['scene.cooking'] = { entity_id: 'scene.cooking', state: 'unknown', attributes: { friendly_name: 'Cooking' } };
+    h.entities['scene.cooking'] = { entity_id: 'scene.cooking', area_id: 'kitchen' };
+    h.callService = async (...a) => { calls.push(a); };
+    const card = document.createElement('personal-shortcuts-card'); card.setConfig({ room_switch_delay: 0 });
+    const room = document.createElement('personal-room-card'); room.setConfig({ room_switch_delay: 0, rooms: { kitchen: { cards: [] } } });
+    document.body.append(card, room); card.hass = h; room.hass = h;
+    await new Promise(r => setTimeout(r, 100)); card.hass = { ...h }; room.hass = { ...h }; await new Promise(r => setTimeout(r, 100));
+    const b = [...card.shadowRoot.querySelectorAll('.suggestions button')]; b[0]?.click(); await new Promise(r => setTimeout(r, 20));
+    return { hidden: card.hidden, names: b.map(x => x.textContent), calls, cards: room.shadowRoot.querySelector('.controls').children.length };
+  }, hass(true));
+  assert.deepStrictEqual(auto.names, ['Cooking']); assert.strictEqual(auto.hidden, false);
+  assert.deepStrictEqual(auto.calls, [['scene', 'turn_on', { entity_id: 'scene.cooking' }]]);
+  assert.ok(auto.cards > 0, 'an empty list of own cards still shows the room');
+  // For You: silent when all is well, says what matters, and stays quiet after a dismissal.
+  const forYou = await page.evaluate(async ({ h, away }) => {
+    document.body.innerHTML = '';
+    const run = async (hass, act) => {
+      const card = document.createElement('personal-for-you-card'); card.setConfig({}); document.body.append(card); card.hass = hass;
+      await act?.(card);
+      const out = { hidden: card.hidden, titles: [...card.shadowRoot.querySelectorAll('.title')].map(x => x.textContent) };
+      card.remove(); return out;
+    };
+    const set = (x, id, state, attributes = {}, area = 'kitchen') => { x.states[id] = { entity_id: id, state, attributes, last_changed: '2026-01-01T00:00:00Z' }; x.entities[id] = { entity_id: id, area_id: area }; };
+    const quiet = structuredClone(h), warm = structuredClone(h), gone = structuredClone(away);
+    set(warm, 'climate.kitchen', 'heat', { friendly_name: 'Heater' });
+    set(warm, 'sensor.remote_battery', '4', { device_class: 'battery', friendly_name: 'Remote battery' });
+    set(warm, 'sensor.blank_battery', '', { device_class: 'battery' }); set(warm, 'sensor.lost_battery', 'unavailable', { device_class: 'battery' });
+    warm.states['sensor.alex_phone_battery_level'].state = '9';
+    const leak = structuredClone(warm); set(leak, 'binary_sensor.sink', 'on', { device_class: 'moisture', friendly_name: 'Sink' });
+    for (const s of Object.values(gone.states)) if (s.entity_id.startsWith('person.')) s.state = 'not_home';
+    set(gone, 'lock.front', 'unlocked', { friendly_name: 'Front door' });
+    return { quiet: await run(quiet), warm: await run(warm), leak: await run(leak), gone: await run(gone),
+      dismissed: await run(warm, c => { c.shadowRoot.querySelector('.close').click(); }) };
+  }, { h: hass(true), away: hass(false) });
+  assert.deepStrictEqual(forYou.quiet, { hidden: true, titles: [] });
+  assert.deepStrictEqual(forYou.warm.titles, ['Kitchen window is open', 'Phone 9%', 'Replace a battery']);
+  assert.deepStrictEqual(forYou.leak.titles[0], 'Water leak');
+  assert.ok(forYou.gone.titles.includes('Front door is unlocked') && forYou.gone.titles.includes('Kitchen window is open'), 'locking up shows once everyone left');
+  assert.deepStrictEqual(forYou.dismissed.titles, ['Phone 9%', 'Replace a battery']);
   await browser.close();
   assert.deepStrictEqual(errors, [], 'no page errors');
   console.log('Passed: all cards render at home and away without errors.');

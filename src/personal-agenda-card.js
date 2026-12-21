@@ -14,7 +14,7 @@
   class PersonalAgendaCard extends HTMLElement {
     constructor() { super(); this._key = ''; this._children = []; this._onMedia = () => this._render(); }
     static getConfigElement() { return document.createElement('personal-agenda-card-editor'); }
-    static getStubConfig() { return {type: 'custom:personal-agenda-card', title: 'Upcoming', calendars: [], people: {}}; }
+    static getStubConfig() { return {type: 'custom:personal-agenda-card', title: 'Upcoming'}; }
     setConfig(config) {
       if (!config || typeof config !== 'object') throw new Error('Invalid configuration');
       if (config.people && typeof config.people !== 'object') throw new Error('people must map person entities to {calendars, todo}');
@@ -44,19 +44,22 @@
       if (!profile && ownList) profile = {};
       if (profile && !profile.todo && ownList) profile = {...profile, todo: ownList};
       // People without a profile see nothing unless show_to_everyone is set (guests, kiosks).
-      if (!profile && !c.show_to_everyone) return [];
+      // Until someone has a profile there is nobody to tell apart, so it shows everything.
+      const plain = !Object.keys(c.people || {}).length;
+      if (!profile && !plain && !c.show_to_everyone) return [];
+      const shared = c.calendars?.length || !plain ? toList(c.calendars) : Object.keys(h.states).filter(id => id.startsWith('calendar.')).map(entity => ({entity}));
       const parts = c.show || ['birthdays', 'calendar', 'todo'];
       const out = [];
       if (parts.includes('birthdays') && (!this._media || this._media.matches) && customElements.get('personal-birthday-card'))
         out.push({type: 'custom:personal-birthday-card', ...(c.birthday_card || {})});
       if (parts.includes('calendar') && (!this._media || this._media.matches)) {
         const seen = new Set(), entities = [];
-        for (const cal of [...toList(c.calendars), ...toList(profile?.calendars)]) if (!seen.has(cal.entity) && h.states[cal.entity]) { seen.add(cal.entity); entities.push(cal); }
+        for (const cal of [...shared, ...toList(profile?.calendars)]) if (!seen.has(cal.entity) && h.states[cal.entity]) { seen.add(cal.entity); entities.push(cal); }
         if (entities.length) {
           const pro = !!customElements.get('calendar-card-pro');
           out.push(pro
             ? {type: 'custom:calendar-card-pro', title: c.title, days_to_show: 30, show_past_events: false, show_empty_days: false, ...(c.calendar_card || {}), entities}
-            : {type: 'calendar', title: c.title, initial_view: 'list', entities: entities.map(e => e.entity)});
+            : {type: 'calendar', title: c.title, initial_view: 'listWeek', entities: entities.map(e => e.entity)});
         }
       }
       if (parts.includes('todo')) {
@@ -71,11 +74,18 @@
     }
     _render() {
       if (!this._hass || !this._config) return;
-      const cards = this._cards(), key = JSON.stringify(cards);
-      this.style.display = cards.length ? '' : 'none';
+      const cards = this._cards(), key = JSON.stringify([cards, !!this.preview]);
+      this.style.display = cards.length || this.preview ? '' : 'none';
       if (key === this._key) return;
       this._key = key;
-      if (!cards.length) { this._children = []; this.replaceChildren(); return; }
+      if (!cards.length) {
+        this._children = []; this.replaceChildren();
+        if (this.preview) {
+          const card = document.createElement('ha-card'); card.style.cssText = 'display:block;padding:16px;color:var(--secondary-text-color)';
+          card.textContent = 'Personal Agenda: nothing to show for you. Choose a calendar or list in the settings.'; this.append(card);
+        }
+        return;
+      }
       window.loadCardHelpers().then(helpers => {
         if (this._key !== key) return;
         this._children = cards.map(cfg => { const el = helpers.createCardElement(cfg); el.hass = this._hass; return el; });
@@ -118,36 +128,12 @@
       root.append(css);
       const add = (tag, text) => { const n = document.createElement(tag); n.textContent = text; root.append(n); return n; };
 
-      add('h3', 'General');
-      root.append(this._form(
-        [
-          {name: 'title', selector: {text: {}}},
-          {name: 'show', selector: {select: {multiple: true, options: [{value: 'birthdays', label: 'Household birthdays'}, {value: 'calendar', label: 'Calendar'}, {value: 'todo', label: 'To-do list'}]}}},
-          {name: 'hide_empty_todo', selector: {boolean: {}}},
-          {name: 'show_to_everyone', selector: {boolean: {}}},
-          {name: 'auto_todo', selector: {boolean: {}}},
-          {name: 'calendar_media', selector: {text: {}}}
-        ],
-        {title: c.title || '', show: c.show || ['birthdays', 'calendar', 'todo'], hide_empty_todo: c.hide_empty_todo !== false, show_to_everyone: !!c.show_to_everyone, auto_todo: c.auto_todo !== false, calendar_media: c.calendar_media || ''},
-        {title: 'Title', show: 'Show', hide_empty_todo: 'Hide a to-do list while it has no open items', show_to_everyone: 'Show shared calendars to people without a profile (guests)', auto_todo: 'Find each person’s “<Name>’s list” automatically', calendar_media: 'Only show birthdays and the calendar on this screen size (CSS media query, optional)'},
-        v => {
-          const n = {...this._config};
-          n.title = v.title || undefined; if (!n.title) delete n.title;
-          const show = (v.show || []).filter(Boolean);
-          if (show.length && show.length < 3) n.show = show; else delete n.show;
-          if (v.hide_empty_todo === false) n.hide_empty_todo = false; else delete n.hide_empty_todo;
-          if (v.show_to_everyone) n.show_to_everyone = true; else delete n.show_to_everyone;
-          if (v.auto_todo === false) n.auto_todo = false; else delete n.auto_todo;
-          if (v.calendar_media) n.calendar_media = v.calendar_media; else delete n.calendar_media;
-          this._emit(n);
-        }));
-
       add('h3', 'Shared');
-      add('p', 'Everyone with a profile sees these.');
+      
       root.append(this._form(
         [{name: 'calendars', selector: {entity: {domain: 'calendar', multiple: true}}}, {name: 'shared_todos', selector: {entity: {domain: 'todo', multiple: true}}}],
         {calendars: toList(c.calendars).map(x => x.entity), shared_todos: toList(c.shared_todos).map(x => x.entity)},
-        {calendars: 'Shared calendars', shared_todos: 'Shared to-do lists (shown while they have items)'},
+        {calendars: 'Shared calendars', shared_todos: 'Shared to-do lists'},
         v => {
           const n = {...this._config};
           const cals = this._merge(v.calendars, this._config.calendars);
@@ -157,7 +143,7 @@
         }));
 
       add('h3', 'People');
-      add('p', 'Everyone sees the shared items plus their own.');
+      add('p', 'Only they see these.');
       const persons = Object.values(h.states).filter(st => st.entity_id.startsWith('person.') && st.attributes.user_id)
         .sort((a, b) => (a.attributes.friendly_name || '').localeCompare(b.attributes.friendly_name || ''));
       for (const person of persons) {
@@ -171,7 +157,7 @@
         box.append(this._form(
           [{name: 'calendars', selector: {entity: {domain: 'calendar', multiple: true}}}, {name: 'todo', selector: {entity: {domain: 'todo'}}}],
           {calendars: toList(prof.calendars).map(x => x.entity), todo: toList(prof.todo)[0]?.entity || ''},
-          {calendars: 'Own calendars', todo: auto ? 'To-do list (leave empty to use the one found automatically)' : 'To-do list'},
+          {calendars: 'Own calendars', todo: auto ? 'To-do list (found by itself)' : 'To-do list'},
           v => {
             const n = {...this._config}, people = {...(n.people || {})};
             const p = {...(people[id] || {})};
@@ -184,7 +170,30 @@
           }));
         root.append(box);
       }
-      add('p', 'More options are set in YAML; see the README.');
+
+      add('h3', 'General');
+      root.append(this._form(
+        [
+          {name: 'title', selector: {text: {}}},
+          {name: 'show', selector: {select: {multiple: true, options: [{value: 'birthdays', label: 'Household birthdays'}, {value: 'calendar', label: 'Calendar'}, {value: 'todo', label: 'To-do list'}]}}},
+          {name: 'hide_empty_todo', selector: {boolean: {}}},
+          {name: 'show_to_everyone', selector: {boolean: {}}},
+          {name: 'auto_todo', selector: {boolean: {}}},
+          {name: 'calendar_media', selector: {text: {}}}
+        ],
+        {title: c.title || '', show: c.show || ['birthdays', 'calendar', 'todo'], hide_empty_todo: c.hide_empty_todo !== false, show_to_everyone: !!c.show_to_everyone, auto_todo: c.auto_todo !== false, calendar_media: c.calendar_media || ''},
+        {title: 'Title', show: 'Show', hide_empty_todo: 'Hide empty to-do lists', show_to_everyone: 'Show shared items to guests too', auto_todo: 'Find “<Name>’s list” by itself', calendar_media: 'Calendar only on this screen size (CSS)'},
+        v => {
+          const n = {...this._config};
+          n.title = v.title || undefined; if (!n.title) delete n.title;
+          const show = (v.show || []).filter(Boolean);
+          if (show.length && show.length < 3) n.show = show; else delete n.show;
+          if (v.hide_empty_todo === false) n.hide_empty_todo = false; else delete n.hide_empty_todo;
+          if (v.show_to_everyone) n.show_to_everyone = true; else delete n.show_to_everyone;
+          if (v.auto_todo === false) n.auto_todo = false; else delete n.auto_todo;
+          if (v.calendar_media) n.calendar_media = v.calendar_media; else delete n.calendar_media;
+          this._emit(n);
+        }));
       this.shadowRoot.replaceChildren(root);
     }
   }

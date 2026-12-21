@@ -49,7 +49,7 @@ class PersonalCommuteCard extends HTMLElement {
     const e=pcEscape;
     let body='';
     if(!p?.home_entity || !p?.away_entity || !(pcNumber(p.home_minutes,0)>0) || !(pcNumber(p.away_minutes,0)>0)){
-      body='<div class="empty">No commute set up for you yet.<small>In this card’s settings, choose your member profile, routes and station travel times.</small></div>';
+      body='<div class="empty">No commute yet.<small>Choose your trains in the settings.</small></div>';
     } else {
       let choice=null;
       const storageKey=pcKey(h.user?.id,c.storage_id);
@@ -104,13 +104,14 @@ class PersonalCommuteEditor extends HTMLElement {
     if(!people.some(s=>s.entity_id===this._person))this._person=pcPerson(h) || people[0]?.entity_id;
     const p=c.profiles?.[this._person] || {};
     const entities=Object.values(h.states).filter(s=>s.entity_id.startsWith('sensor.')&&s.attributes.route&&s.attributes.departure_time_planned).map(s=>({value:s.entity_id,label:s.attributes.route.join(' → ')}));
-    const labels={home_entity:'Outbound train route',home_next_entity:'Following outbound departure sensor',home_minutes:'Home → station (minutes)',away_entity:'Homebound train route',away_next_entity:'Following homebound departure sensor',away_minutes:'Work → station (minutes)',buffer_minutes:'Extra platform margin (minutes)',work_zone:'Work zone (optional, for automatic direction)'};
-    this.shadowRoot.innerHTML=`<style>:host{display:block}label{display:block;font-size:14px;margin-bottom:8px}select{width:100%;padding:12px;background:var(--card-background-color);color:var(--primary-text-color);border:1px solid var(--divider-color);border-radius:10px;font:inherit}p{font-size:12px;color:var(--secondary-text-color);line-height:1.5}.preview{margin-top:20px}h4{font-size:14px}</style><label>Member profile<select aria-label="Member profile">${people.map(s=>`<option value="${pcEscape(s.entity_id)}" ${s.entity_id===this._person?'selected':''}>${pcEscape(s.attributes.friendly_name)}</option>`).join('')}</select></label><p>Profiles follow HA users through their linked Person. Each member has their own station travel times. New members appear here automatically; their routes need selecting once.</p><div id="form"></div><div class="preview"><h4>Preview of the member you are editing</h4></div>`;
+    const labels={home_entity:'Train to work',home_next_entity:'The train after that',home_minutes:'Home to station',away_entity:'Train home',away_next_entity:'The train after that',away_minutes:'Work to station',buffer_minutes:'Extra time',work_zone:'Work zone'};
+    this.shadowRoot.innerHTML=`<style>:host{display:block}label{display:block;font-size:14px;margin-bottom:8px}select{width:100%;padding:12px;background:var(--card-background-color);color:var(--primary-text-color);border:1px solid var(--divider-color);border-radius:10px;font:inherit}p{font-size:12px;color:var(--secondary-text-color);line-height:1.5}.preview{margin-top:20px}h4{font-size:14px}</style><label>Person<select aria-label="Person">${people.map(s=>`<option value="${pcEscape(s.entity_id)}" ${s.entity_id===this._person?'selected':''}>${pcEscape(s.attributes.friendly_name)}</option>`).join('')}</select></label><p>${entities.length?'Everyone sees their own trains.':'No trains found. Add a route in the Nederlandse Spoorwegen integration first.'}</p><div id="form"></div><div class="preview"><h4>Preview</h4></div>`;
     this.shadowRoot.querySelector('select').addEventListener('change',e=>{this._person=e.target.value;this.render();});
-    const number={number:{min:1,max:180,step:1,mode:'box'}};
+    if(!entities.length && !p.home_entity && !p.away_entity){this.shadowRoot.querySelector('.preview').remove();this._form={};this._preview=null;return;}
+    const number={number:{min:1,max:180,step:1,mode:'box',unit_of_measurement:'min'}};
     this._form=document.createElement('ha-form');this._form.hass=h;
-    this._form.schema=[{name:'home_entity',selector:{select:{options:entities,custom_value:false}}},{name:'home_next_entity',selector:{entity:{domain:'sensor'}}},{name:'home_minutes',selector:number},{name:'away_entity',selector:{select:{options:entities,custom_value:false}}},{name:'away_next_entity',selector:{entity:{domain:'sensor'}}},{name:'away_minutes',selector:number},{name:'buffer_minutes',selector:{number:{min:0,max:30,step:1,mode:'box'}}},{name:'work_zone',selector:{entity:{domain:'zone'}}}];
-    this._form.computeLabel=s=>labels[s.name] || s.name;
+    this._form.schema=[{name:'home_entity',selector:{select:{options:entities,custom_value:false}}},{name:'home_next_entity',selector:{entity:{domain:'sensor'}}},{name:'home_minutes',selector:number},{name:'away_entity',selector:{select:{options:entities,custom_value:false}}},{name:'away_next_entity',selector:{entity:{domain:'sensor'}}},{name:'away_minutes',selector:number},{name:'buffer_minutes',selector:{number:{min:0,max:30,step:1,mode:'box',unit_of_measurement:'min'}}},{name:'work_zone',selector:{entity:{domain:'zone'}}}];
+    this._form.computeLabel=s=>labels[s.name] || s.name;this._form.computeHelper=s=>({work_zone:'Shows the train home once you are there.',home_next_entity:'Usually filled in for you.'})[s.name];
     this._form.data={...p,buffer_minutes:pcNumber(p.buffer_minutes,5)};
     this._form.addEventListener('value-changed',e=>{
       const value=e.detail.value;const previous=this._config.profiles?.[this._person] || {};const merged={...previous,...value};
@@ -126,4 +127,4 @@ class PersonalCommuteEditor extends HTMLElement {
 }
 if(!customElements.get('personal-commute-card'))customElements.define('personal-commute-card',PersonalCommuteCard);
 if(!customElements.get('personal-commute-card-editor'))customElements.define('personal-commute-card-editor',PersonalCommuteEditor);
-window.customCards=window.customCards || [];if(!window.customCards.some(c=>c.type==='personal-commute-card'))window.customCards.push({type:'personal-commute-card',name:'Personal commute',description:'Your trains, leave-by time and personal station travel time',preview:true});
+window.customCards=window.customCards || [];if(!window.customCards.some(c=>c.type==='personal-commute-card'))window.customCards.push({type:'personal-commute-card',name:'Personal Commute',description:'When to leave for your train (Nederlandse Spoorwegen).'});

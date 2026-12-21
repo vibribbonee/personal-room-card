@@ -1,6 +1,6 @@
 /* Personal Room. Self-contained HA custom cards; no network dependencies. */
 (() => {
-  const CARD_VERSION = '1.1.1';
+  const CARD_VERSION = '1.2.0';
   if (!window.__personalRoomCardLogged) {
     window.__personalRoomCardLogged = true;
     console.info(`%c PERSONAL-ROOM-CARD %c ${CARD_VERSION} `, 'color:#fff;background:#3b82f6;font-weight:700', 'color:#3b82f6;background:#fff');
@@ -20,25 +20,16 @@
     const values = Array.isArray(value) ? value : [value];
     return [...new Set(values.filter(entity => typeof entity === 'string' && entity.length > 0))];
   }
-  function roomReadingsCard(readings) {
-    const chips = [];
-    for (const slot of ROOM_READING_SLOTS.filter(slot => slot.name === 'window')) {
-      const entities = readingEntities(readings?.[slot.name]);
-      const isWindow = slot.name === 'window';
-      for (const entity of entities) {
-        const chip = {type:'entity',entity,tap_action:{action:'more-info'}};
-        if (isWindow) {
-          Object.assign(chip,{icon:'mdi:window-open-variant',icon_color:'amber',content_info:'name'});
-          if (entities.length === 1) chip.name = 'Window open';
-        }
-        const conditions = isWindow ? [{entity,state:'on'}] :
-          ['unknown','unavailable'].map(state_not => ({entity,state_not}));
-        chips.push({type:'conditional',conditions,chip});
-      }
-    }
-    return chips.length ? {type:'custom:mushroom-chips-card',alignment:'start',chips} : null;
-  }
   const timingSeconds = (value,fallback,max) => {if(value===undefined || value===null || value==='' || typeof value==='boolean')return fallback;const n=Number(value);return Number.isFinite(n)?Math.round(Math.max(0,Math.min(max,n))):fallback;};
+  // What one tap can do without choosing an action first.
+  const SHORTCUT_DOMAINS=['scene','script','light','switch','fan','input_boolean','button','input_button','climate','media_player','cover','vacuum','lock'];
+  const tapAction=entity=>{const domain=entity.split('.')[0];
+    if(domain==='scene' || domain==='script')return {domain,service:'turn_on'};
+    if(domain==='button' || domain==='input_button')return {domain,service:'press'};
+    if(['light','switch','fan','input_boolean'].includes(domain))return {domain,service:'toggle'};
+    return {more_info:true};
+  };
+  const comfortDefaults=unit=>unit==='°F'?{cold_below:66,warm_above:77,target_temperature:68}:{cold_below:19,warm_above:25,target_temperature:20};
   const el = (tag, text, cls) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; };
   const matchesRule = (rule,h,person,room) => (!rule.users || rule.users.includes(h.user?.id)) && (!rule.persons || rule.persons.includes(person?.entity_id)) && (!rule.areas || rule.areas.includes(room));
 
@@ -73,7 +64,7 @@
       };
     }
     static getConfigElement() { return document.createElement('personal-room-card-editor'); }
-    static getStubConfig() { return {type:'custom:personal-room-card',stabilize_room:true,hold_last_room:true,pause_on_interaction:true,show_suggestions:true,learn_shortcuts:true,show_room_picker:false,show_room_navigation:false}; }
+    static getStubConfig() { return {type:'custom:personal-room-card'}; }
     _timingKey() {return `personal-room:v1:${location.origin}:${this._hass?.user?.id || 'anonymous'}:${this._config?.storage_id || 'wip'}`;}
     _newStability() {
       if(this._config?.mode==='shortcuts' && this._config.follow_room_timing!==false) {const shared=ROOM_TIMINGS.get(this._timingKey());if(shared)return new RoomStability(...shared);}
@@ -124,6 +115,19 @@
       const ages=sensors.filter(s=>stateOK(s) && s.attributes.area_id===raw).map(s=>Date.now()-Date.parse(s.last_changed)).filter(Number.isFinite);
       return {raw, devices, sensors, ambiguous: ids.length > 1,stableFor:ages.length?Math.min(...ages):0};
     }
+    // The room's own sensors, unless this room's readings are set in the config (an empty value turns one off).
+    _roomReadings(area) {
+      const h=this._hass, set=this._config.rooms?.[area]?.readings || {};
+      if(!area || this._config.auto_readings===false)return set;
+      const found={}, chosen={temperature:h.areas?.[area]?.temperature_entity_id,humidity:h.areas?.[area]?.humidity_entity_id};
+      const inArea=Object.values(h.entities || {}).filter(e=>(e.area_id || h.devices?.[e.device_id]?.area_id)===area && !e.hidden && !e.entity_category && h.states[e.entity_id]).map(e=>e.entity_id).sort();
+      for(const slot of ROOM_READING_SLOTS) {
+        const matches=inArea.filter(id=>id.startsWith(slot.domain+'.') && h.states[id].attributes.device_class===slot.deviceClass);
+        const value=slot.name==='window'?matches:chosen[slot.name] || matches.find(id=>stateOK(h.states[id]));
+        if(value?.length)found[slot.name]=value;
+      }
+      return {...found,...set};
+    }
     _areaEntities(area) {
       const h = this._hass;
       return Object.values(h.entities || {}).filter(e => (e.area_id || h.devices?.[e.device_id]?.area_id) === area && !e.hidden && !e.entity_category && CONTROL_DOMAINS.has(e.entity_id.split('.')[0]) && h.states[e.entity_id]).sort((a,b) => a.entity_id.localeCompare(b.entity_id));
@@ -153,15 +157,35 @@
       return +parts.find(p=>p.type==='day').value===day && +parts.find(p=>p.type==='month').value===month;
     }
     _names(list) { const n=list.map(p=>p.name); return n.length<3 ? n.join(' and ') : `${n.slice(0,-1).join(', ')} and ${n.at(-1)}`; }
-    // One shortcut per room that has controls, with how many things are running there.
+    // One row per device with its main control in it: dim, play, set the temperature.
+    _autoCard(id) {
+      const s=this._hass.states[id], domain=id.split('.')[0], a=s?.attributes || {}, tile={type:'tile',entity:id};
+      const feature=type=>({...tile,features:[{type}],features_position:'inline'});
+      if(domain==='light')return (a.supported_color_modes || []).some(m=>m!=='onoff')?feature('light-brightness'):tile;
+      if(domain==='climate')return a.temperature!==undefined?feature('target-temperature'):{...tile,features:[{type:'climate-hvac-modes'}]};
+      if(domain==='cover')return feature('cover-open-close');
+      if(domain==='fan')return a.percentage_step?feature('fan-speed'):tile;
+      if(domain==='media_player') {
+        const active=['playing','paused','buffering'].includes(s?.state);
+        return active?{...feature('media-player-playback'),show_entity_picture:true,...(a.media_title?{state_content:['media_title','media_artist']}:{})}:tile;
+      }
+      return tile;
+    }
+    _autoCards(area) {
+      const order=['light','climate','media_player','cover','fan'];
+      const ids=this._areaEntities(area).map(e=>e.entity_id).filter(id=>stateOK(this._hass.states[id])).sort((a,b)=>order.indexOf(a.split('.')[0])-order.indexOf(b.split('.')[0]) || a.localeCompare(b));
+      const limit=Math.max(1,Number(this._config.control_limit) || 8), cards=ids.slice(0,limit).map(id=>this._autoCard(id));
+      if(ids.length>limit)cards.push({chips:[{label:`${ids.length-limit} more`,icon:'mdi:dots-horizontal',path:this._roomPath(area)}]});
+      return cards;
+    }
+    // Home Assistant's own page for a room, unless the config names one.
+    _roomPath(area) { return this._config.rooms?.[area]?.path || this._config.rooms_path || (area?`/home/areas-${area}`:'/home'); }
+    // A chip per room that has controls, with how many things are running there.
     _roomLinks() {
       const h=this._hass, running=new Set(this._stillOn());
       const areaOf=id=>{const e=h.entities?.[id];return e?.area_id || h.devices?.[e?.device_id]?.area_id;};
-      return this._rooms().filter(a=>this._areaEntities(a.area_id).length).map(a=>{
-        const on=[...running].filter(id=>areaOf(id)===a.area_id).length;
-        const path=this._config.rooms?.[a.area_id]?.path || this._config.rooms_path || '/lovelace/rooms';
-        return {type:'shortcut',label:`${a.name}${on?` · ${on} on`:''}`,icon:a.icon || 'mdi:door-open',tap_action:{action:'navigate',navigation_path:path}};
-      });
+      const chips=this._rooms().filter(a=>this._areaEntities(a.area_id).length).map(a=>({label:a.name,count:[...running].filter(id=>areaOf(id)===a.area_id).length,icon:a.icon || 'mdi:door-open',path:this._roomPath(a.area_id)}));
+      return chips.length?[{type:'heading',heading:'Rooms',heading_style:'subtitle'},{chips}]:[];
     }
     // Lights, fans, media and climate that are still running, for the away view.
     // Groups are skipped so a whole-house light group doesn't repeat its members.
@@ -178,6 +202,11 @@
         .map(e=>h.states[e.entity_id]).filter(s=>s && running(s) && !Array.isArray(s.attributes.entity_id))
         .sort((a,b)=>(a.attributes.friendly_name || a.entity_id).localeCompare(b.attributes.friendly_name || b.entity_id))
         .map(s=>s.entity_id);
+    }
+    _chips(chips) {
+      const row=el('div',undefined,'chips');
+      for(const c of chips) {const b=el('button');const icon=el('ha-icon');icon.setAttribute('icon',c.icon);b.append(icon,el('span',c.label));if(c.count){const n=el('b',String(c.count));n.title=`${c.count} on`;b.append(n);}b.addEventListener('click',()=>this._navigate(c.path));row.append(b);}
+      return row;
     }
     _rooms() {
       const configured = this._config.rooms || {};
@@ -224,33 +253,35 @@
       const h=this._hass, cfg=this._config.temperature_suggestions?.[room];
       const person=h.user?.id?Object.values(h.states).find(s=>s.entity_id.startsWith('person.') && s.attributes.user_id===h.user.id):null;
       if(!cfg?.enabled || person?.state!=='home' || (fallback && !cfg.allow_home_fallback))return [];
-      const sensor=h.states[cfg.temperature_entity];
+      const own=this._roomReadings(room), inRoom=domain=>this._areaEntities(room).map(e=>e.entity_id).filter(id=>id.startsWith(domain+'.'));
+      const sensor=h.states[cfg.temperature_entity || own.temperature], unit=h.config?.unit_system?.temperature || '°C', base=comfortDefaults(unit);
+      const heaterId=cfg.heater_entity || inRoom('climate').find(id=>h.states[id].attributes.hvac_modes?.includes('heat')), fanId=cfg.fan_entity || inRoom('fan')[0];
       if(!stateOK(sensor) || String(sensor.state).trim()==='' || !Number.isFinite(Number(sensor.state)))return [];
       const number=(v,d)=>v!=='' && v!=null && Number.isFinite(Number(v))?Number(v):d;
-      const temperature=Number(sensor.state),cold=number(cfg.cold_below,19),warm=number(cfg.warm_above,25);
+      const temperature=Number(sensor.state),cold=number(cfg.cold_below,base.cold_below),warm=number(cfg.warm_above,base.warm_above);
       if(cold>=warm)return [];
       this._comfortState ||= new Map();
       const key=`${h.user.id}:${room}`,previous=this._comfortState.get(key);
       const band=temperature<cold || (previous==='cold' && temperature<cold+0.5)?'cold':temperature>warm || (previous==='warm' && temperature>warm-0.5)?'warm':'neutral';
       this._comfortState.set(key,band);
-      const heater=h.states[cfg.heater_entity],fan=h.states[cfg.fan_entity];
+      const heater=h.states[heaterId],fan=h.states[fanId];
       const windows = readingEntities([
         ...readingEntities(cfg.window_entity),
-        ...readingEntities(this._config.rooms?.[room]?.readings?.window)
+        ...readingEntities(own.window)
       ]);
       const windowClosed = windows.every(entity => h.states[entity]?.state === 'off');
       const choices=[];
-      const target=Math.min(number(heater?.attributes.max_temp,30),Math.max(number(heater?.attributes.min_temp,5),number(cfg.target_temperature,20)));
+      const target=Math.min(number(heater?.attributes.max_temp,unit==='°F'?86:30),Math.max(number(heater?.attributes.min_temp,unit==='°F'?41:5),number(cfg.target_temperature,base.target_temperature)));
       if(band==='cold' && windowClosed && stateOK(heater) && heater.attributes.hvac_modes?.includes('heat') && target>temperature && !(heater.state==='heat' && number(heater.attributes.temperature,-Infinity)>=target)) {
-        choices.push({id:'comfort_heat',name:`Warm room to ${target} °C`,icon:'mdi:radiator',entity:cfg.heater_entity,domain:'climate',service:'set_temperature',data:{temperature:target,hvac_mode:'heat'},base:18,contextual:true,context_reason:`Room is below ${cold} °C. ${windows.length > 1 ? 'The configured windows are closed. ' : windows.length === 1 ? 'The window is closed. ' : ''}Tap to heat to ${target} °C.`});
+        choices.push({id:'comfort_heat',name:`Warm room to ${target} ${unit}`,icon:'mdi:radiator',entity:heaterId,domain:'climate',service:'set_temperature',data:{temperature:target,hvac_mode:'heat'},base:18,contextual:true,context_reason:`Below ${cold} ${unit}. Heats to ${target} ${unit}.`});
       }
-      if(band==='warm' && stateOK(heater) && heater.state==='heat')choices.push({id:'comfort_heater_off',name:'Room is warm · heater off',icon:'mdi:radiator-off',entity:cfg.heater_entity,domain:'climate',service:'set_hvac_mode',data:{hvac_mode:'off'},base:19,contextual:true,context_reason:`Room is above ${warm} °C. Tap to turn the heater off.`});
-      if(band==='warm' && stateOK(fan))choices.push({id:'comfort_fan',name:'Cool the room · fan',icon:'mdi:fan',entity:cfg.fan_entity,more_info:true,base:17,contextual:true,context_reason:`Room is above ${warm} °C. Open fan controls.`});
+      if(band==='warm' && stateOK(heater) && heater.state==='heat')choices.push({id:'comfort_heater_off',name:'Room is warm · heater off',icon:'mdi:radiator-off',entity:heaterId,domain:'climate',service:'set_hvac_mode',data:{hvac_mode:'off'},base:19,contextual:true,context_reason:`Above ${warm} ${unit}. Turns the heater off.`});
+      if(band==='warm' && stateOK(fan))choices.push({id:'comfort_fan',name:'Cool the room · fan',icon:'mdi:fan',entity:fanId,more_info:true,base:17,contextual:true,context_reason:`Above ${warm} ${unit}. Opens the fan.`});
       return choices;
     }
     _shortcutRelevant(shortcut, night) {
       const state = this._hass.states[shortcut.entity];
-      if (shortcut.entity && !stateOK(state)) return false;
+      if (shortcut.entity && (!state || state.state==='unavailable' || (!/^(scene|button|input_button)\./.test(shortcut.entity) && !stateOK(state)))) return false;
       if (shortcut.only_evening && !night) return false;
       if (shortcut.id === 'blanket' && state?.state === 'on') return false;
       if (shortcut.id === 'dim') {
@@ -261,9 +292,17 @@
       }
       return true;
     }
+    _roomShortcuts(room, fallback=false) {
+      const chosen=fallback?this._config.fallback_shortcuts:this._config.rooms?.[room]?.shortcuts, h=this._hass;
+      const list=chosen || (room && this._config.auto_area_controls!==false?Object.values(h.entities || {}).filter(e=>/^(scene|script)\./.test(e.entity_id) && (e.area_id || h.devices?.[e.device_id]?.area_id)===room && !e.hidden && !e.entity_category && h.states[e.entity_id]).map(e=>({entity:e.entity_id})):[]);
+      return list.map(c=>{
+        const state=h.states[c.entity], acts=c.path || c.more_info || (c.domain && c.service);
+        return {...(c.entity && !acts?tapAction(c.entity):{}),...c,id:c.id || c.entity || c.path || c.name || '',name:c.name || state?.attributes.friendly_name || c.entity || 'Shortcut'};
+      });
+    }
     _suggestions(room, fallback=false) {
-      const h = this._hass, hour = this._clock(), night = hour >= 20 || hour < 5, activeFocus = h.states['timer.timer_focus_session']?.state === 'active';
-      const choices = [...(fallback ? this._config.fallback_shortcuts || [] : this._config.rooms?.[room]?.shortcuts || []),...this._comfortSuggestions(room,fallback)].filter(c => this._shortcutRelevant(c, night));
+      const h = this._hass, hour = this._clock(), night = hour >= 20 || hour < 5, activeFocus = Object.values(h.states).some(s => /^timer\..*focus/.test(s.entity_id) && s.state === 'active');
+      const choices = [...this._roomShortcuts(room,fallback),...this._comfortSuggestions(room,fallback)].filter(c => this._shortcutRelevant(c, night));
       const scored = choices.map(c => {
         let score = c.base || 0;
         if (c.id === 'focus') score += activeFocus ? 10 : hour >= 9 && hour < 20 ? 3 : 0;
@@ -318,6 +357,8 @@
           items.push({row:slot.name === 'carbon_dioxide' ? 'co2' : 'comfort',entity, text, icon, severity, title:slot.label + ': ' + text + advice});
         }
       }
+      const open=readingEntities(readings?.window).filter(entity=>this._hass.states[entity]?.state==='on');
+      if(open.length)items.push({row:'co2',entity:open[0],text:open.length===1?'Window open':`${open.length} windows open`,icon:'mdi:window-open-variant',severity:'warning',title:open.map(id=>this._hass.states[id].attributes.friendly_name || id).join(', ')+' open'});
       for (const [root,group] of [
         [this._comfortReadings,items.filter(item => item.row === 'comfort')],
         [this._readings,items.filter(item => item.row === 'co2')]
@@ -348,36 +389,37 @@
     }
     _build() {
       this.shadowRoot.innerHTML = `<style>
-        :host{display:block;color:var(--primary-text-color);container-type:inline-size}ha-card{padding:20px;overflow:hidden;background:var(--ha-card-background,var(--card-background-color));border-radius:var(--ha-card-border-radius,20px)}
-        .eyebrow{font-size:12px;letter-spacing:.11em;text-transform:uppercase;color:var(--secondary-text-color);margin-bottom:6px}.title{margin:0;font-size:clamp(20px,6.5cqi,26px);font-weight:600;line-height:1.2;min-width:0}.sub{color:var(--secondary-text-color);font-size:13px;line-height:1.5;margin:6px 0 12px}
+        :host{display:block;color:var(--primary-text-color);container-type:inline-size}ha-card{padding:16px;overflow:hidden;background:var(--ha-card-background,var(--card-background-color));border-radius:var(--ha-card-border-radius,20px)}
+        .title{margin:0;font-size:clamp(18px,5.5cqi,22px);font-weight:500;line-height:1.2;min-width:0}.sub{color:var(--secondary-text-color);font-size:13px;line-height:1.5;margin:6px 0 12px}
         .picker{display:flex;align-items:center;gap:8px;margin-bottom:14px}.picker label{flex:1;min-width:0}select,button{font:inherit;color:var(--primary-text-color);background:var(--secondary-background-color);border:1px solid var(--divider-color);border-radius:14px;min-height:44px}select{width:100%;padding:10px;cursor:pointer}button{cursor:pointer;padding:10px 12px;text-align:left}button:hover{background:var(--ha-color-fill-neutral-normal-resting,var(--secondary-background-color));border-color:var(--primary-color)}button:focus-visible,select:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}button:disabled{opacity:.45;cursor:wait}.auto{white-space:nowrap}.auto[aria-pressed=true]{color:var(--primary-color);border-color:var(--primary-color)}
-        .status{font-size:12px;min-height:34px;line-height:1.4;color:var(--secondary-text-color);margin:0 0 12px}.controls{min-height:340px;display:flex;flex-direction:column;gap:10px}.empty{padding:24px 4px;line-height:1.6;color:var(--secondary-text-color)}.controls>*{display:block}.short-title{font-size:16px;font-weight:600;margin:20px 0 6px}.caption{font-size:12px;line-height:1.5;color:var(--secondary-text-color);margin:0 0 10px}.suggestions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;min-height:84px}.suggestions button{font-size:12px;line-height:1.35;padding:10px 8px;display:flex;flex-direction:column;gap:7px;align-items:flex-start}.suggestions ha-icon{color:var(--primary-color);--mdc-icon-size:22px}.room-link{margin-top:14px;width:100%;text-align:center;background:transparent}.message{min-height:16px;font-size:12px;margin-top:8px;color:var(--secondary-text-color)}
-      .room-heading{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:center;margin-bottom:12px}.room-heading .eyebrow{grid-column:1;grid-row:1;margin:0}.room-heading .title{grid-column:1;grid-row:2}.room-heading .sub{grid-column:1;grid-row:3;margin:0}.room-comfort{grid-column:2;grid-row:2}.room-carbon{grid-column:2;grid-row:3}.room-comfort .reading,.room-carbon .reading{min-height:20px}.room-readings{display:flex;align-items:center;justify-content:flex-end;gap:6px;margin-left:auto;max-width:100%;color:var(--secondary-text-color);font-size:12px;font-variant-numeric:tabular-nums}.room-readings[hidden]{display:none}.room-readings .reading{display:inline-flex;align-items:center;gap:3px;font:inherit;color:inherit;background:transparent;border:0;border-radius:0;min-height:32px;padding:0;white-space:nowrap}.room-readings ha-icon{--mdc-icon-size:14px;width:14px;height:14px}.room-readings .reading.reading-warning,.room-readings .reading.reading-warning:hover{color:var(--warning-color,#ff9800);font-weight:650}.room-readings .reading.reading-high,.room-readings .reading.reading-high:hover{color:var(--error-color,#db4437);font-weight:650}.room-readings .reading:hover{color:var(--primary-text-color);text-decoration:underline}.room-readings .reading:focus-visible{outline:2px solid var(--primary-color);outline-offset:3px}.reading-separator{opacity:.55}
-      </style><ha-card><div class="room-heading"><div class="eyebrow">Your space</div><h2 class="title"></h2><div class="room-readings room-comfort" role="group" aria-label="Room temperature and humidity" hidden></div><div class="sub"></div><div class="room-readings room-carbon" role="group" aria-label="Room CO₂" hidden></div></div><div class="picker"><label><select aria-label="Room selection"></select></label><button class="auto" aria-pressed="true">Auto</button></div><div class="status" role="status" aria-live="polite"></div><div class="controls"></div><div class="short-title">Useful now</div><p class="caption">Time-based suggestions. Learns from shortcuts you use on this device.</p><div class="suggestions"></div><button class="room-link">Browse rooms</button><div class="message" role="status"></div></ha-card>`;
+        .status{font-size:12px;line-height:1.4;color:var(--secondary-text-color);margin:0 0 12px}.controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.controls>*{grid-column:1/-1}.controls>.half{grid-column:auto}@container (max-width:320px){.controls>.half{grid-column:1/-1}}.controls ha-card,.controls>*{--ha-card-border-color:transparent;--ha-card-background:color-mix(in srgb,var(--primary-text-color) 5%,transparent)}.chips{display:flex!important;flex-wrap:wrap;gap:8px}.chips button{background:color-mix(in srgb,var(--primary-text-color) 5%,transparent);display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 14px;border-radius:20px;border-color:transparent;font-size:14px}.chips ha-icon{--mdc-icon-size:18px;color:var(--secondary-text-color)}.chips b{font-size:12px;font-weight:500;min-width:20px;line-height:20px;text-align:center;border-radius:10px;background:var(--state-light-active-color,var(--amber-color,#ffc107));color:#000}.empty{padding:24px 4px;line-height:1.6;color:var(--secondary-text-color)}.controls>*{display:block}.short-title{font-size:16px;font-weight:600;margin:20px 0 6px}.caption{font-size:12px;line-height:1.5;color:var(--secondary-text-color);margin:0 0 10px}.suggestions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;min-height:84px}.suggestions button{font-size:12px;line-height:1.35;padding:10px 8px;display:flex;flex-direction:column;gap:7px;align-items:flex-start}.suggestions ha-icon,.suggestions ha-state-icon{color:var(--primary-color);--mdc-icon-size:22px}.room-link{margin-top:14px;width:100%;text-align:center;background:transparent}.message:empty{display:none}.message{min-height:16px;font-size:12px;margin-top:8px;color:var(--secondary-text-color)}
+      .room-heading{display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:12px;row-gap:2px;align-items:center;margin-bottom:16px}.room-icon{grid-column:1;grid-row:1/3;width:44px;height:44px;border-radius:14px;display:grid;place-items:center;color:var(--primary-color);background:color-mix(in srgb,var(--primary-color) 14%,transparent)}.room-heading .title{grid-column:2;grid-row:1}.room-heading .sub{grid-column:2;grid-row:2;margin:0}.room-comfort{grid-column:3;grid-row:1}.room-carbon{grid-column:3;grid-row:2}.room-comfort .reading,.room-carbon .reading{min-height:20px}.room-readings{display:flex;align-items:center;justify-content:flex-end;gap:6px;margin-left:auto;max-width:100%;color:var(--secondary-text-color);font-size:12px;font-variant-numeric:tabular-nums}.room-readings[hidden]{display:none}.room-readings .reading{display:inline-flex;align-items:center;gap:3px;font:inherit;color:inherit;background:transparent;border:0;border-radius:0;min-height:22px;padding:0;white-space:nowrap}.room-readings ha-icon{--mdc-icon-size:14px;width:14px;height:14px}.room-readings .reading.reading-warning,.room-readings .reading.reading-warning:hover{color:var(--warning-color,#ff9800);font-weight:650}.room-readings .reading.reading-high,.room-readings .reading.reading-high:hover{color:var(--error-color,#db4437);font-weight:650}.room-readings .reading:hover{color:var(--primary-text-color);text-decoration:underline}.room-readings .reading:focus-visible{outline:2px solid var(--primary-color);outline-offset:3px}.reading-separator{opacity:.55}
+      </style><ha-card><div class="room-heading"><div class="room-icon"><ha-icon></ha-icon></div><h2 class="title"></h2><div class="room-readings room-comfort" role="group" aria-label="Room temperature and humidity" hidden></div><div class="sub"></div><div class="room-readings room-carbon" role="group" aria-label="Room CO₂ and windows" hidden></div></div><div class="picker"><label><select aria-label="Room selection"></select></label><button class="auto" aria-pressed="true">Auto</button></div><div class="status" role="status" aria-live="polite"></div><div class="controls"></div><div class="short-title">Useful now</div><p class="caption"></p><div class="suggestions"></div><button class="room-link">Browse rooms</button><div class="message" role="status"></div></ha-card>`;
       const q = s => this.shadowRoot.querySelector(s);
       this._title=q('.title'); this._readings=q('.room-carbon'); this._comfortReadings=q('.room-comfort'); this._sub=q('.sub'); this._select=q('select'); this._status=q('.status'); this._controls=q('.controls'); this._suggest=q('.suggestions'); this._message=q('.message');
       this._pin=el('button','Pin','auto');this._pin.setAttribute('aria-label','Pin room on this device');q('.picker').append(this._pin);
       this._pin.addEventListener('click',()=>{ if(this._currentRoom) this._saveRoom(this._currentRoom); });
       this._select.addEventListener('change',e => this._saveRoom(e.target.value));
       q('.auto').addEventListener('click',() => this._saveRoom(null));
-      q('.room-link').addEventListener('click',() => this._navigate(this._config.rooms_path || '/lovelace/rooms'));
+      q('.room-link').addEventListener('click',() => this._navigate(this._config.rooms_path || '/home'));
     }
     _render() {
       if (!this._hass || !this._config || !this.isConnected) return;
       const h = this._hass, person = this._identity(), track = this._track(person), now = Date.now();
       if (!this._controls) this._build();
       const shortcutsOnly=this._config.mode==='shortcuts';
-      this.style.display=shortcutsOnly && this._config.show_suggestions===false?'none':'block';
+      if(!shortcutsOnly)this.style.display='block';
       for(const selector of ['.room-heading','.sub','.controls']) this.shadowRoot.querySelector(selector).style.display=shortcutsOnly?'none':'';
       this.shadowRoot.querySelector('.short-title').style.marginTop=shortcutsOnly?'0':'20px';
-      this.shadowRoot.querySelector('.picker').hidden=!this._config.show_room_picker;
-      this.shadowRoot.querySelector('.picker').style.display=!shortcutsOnly && this._config.show_room_picker?'flex':'none';
+      // Without a room tracker the only way to a room is choosing one.
+      const picker=this._config.show_room_picker ?? !track.sensors.length;
+      this.shadowRoot.querySelector('.picker').style.display=!shortcutsOnly && picker?'flex':'none';
       this.shadowRoot.querySelector('.room-link').style.display=!shortcutsOnly && this._config.show_room_navigation?'block':'none';
       for(const selector of ['.short-title','.caption','.suggestions']) this.shadowRoot.querySelector(selector).style.display=this._config.show_suggestions===false || this._hasSuggestions===false?'none':'';
-      this.shadowRoot.querySelector('.caption').textContent=this._config.learn_shortcuts===false?'Suggested for this time of day.':'Suggestions adapt to the weekday and time of day from shortcuts you use on this device.';
+      this.shadowRoot.querySelector('.caption').textContent=this._config.learn_shortcuts===false?'Suggested for this time of day.':'Based on what you use around this time.';
       const rooms=this._rooms();
       if (this._manual && !h.areas?.[this._manual] && rooms.length) this._saveRoom(null);
-      const manual=this._config.fixed_area || (this._config.show_room_picker?this._manual:null);
+      const manual=this._config.fixed_area || (picker?this._manual:null);
       const raw=this._config.require_home && person?.state!=='home'?null:track.raw;
       // The server knows how long the room signal has been steady. If it has already held for
       // the dwell time, don't make this page wait again (first load, or the app resuming from
@@ -385,13 +427,14 @@
       if(raw && raw!==this._stability.room && track.stableFor>=this._stability.dwell && this._stability.since>now-this._stability.dwell) {this._stability.candidate=raw;this._stability.since=now-this._stability.dwell;}
       const detected=this._stability.update(raw,now,manual,h.connected !== false);
       const resolved=this._resolveRoom(person,detected,manual), room=resolved.room, usingFallback=resolved.fallback, name=h.areas?.[room]?.name;
-      this.shadowRoot.querySelector('.caption').textContent=(shortcutsOnly && name?name+' · ':'')+(usingFallback?'Default room shortcuts':this._config.temperature_suggestions?.[room]?.enabled?'Suggestions follow room conditions, weekday and time of day.':this._config.learn_shortcuts===false?'Suggested for this time of day.':'Suggestions adapt to the weekday and time of day from shortcuts you use on this device.');
+      this.shadowRoot.querySelector('.caption').textContent=(shortcutsOnly && name?name+' · ':'')+(usingFallback?'Default room shortcuts':this._config.temperature_suggestions?.[room]?.enabled?'Based on the room and the time of day.':this._config.learn_shortcuts===false?'Suggested for this time of day.':'Based on what you use around this time.');
       this._currentRoom=room;
       this._pin.disabled=!room; this._pin.textContent=this._manual?'Pinned':'Pin';this._pin.setAttribute('aria-pressed',String(!!this._manual));
       const displayName=person?.attributes.friendly_name || h.user?.name || 'Home';
       const awayView=usingFallback && resolved.away;
-      this.shadowRoot.querySelector('.eyebrow').textContent=awayView?'Away':usingFallback?'Your space · probably':'Your space';
-      this._title.textContent = awayView ? (this._config.away_title || h.config?.location_name || 'Home') : name || `Hello, ${displayName}`;
+      const roomIcon=awayView?'mdi:home-export-outline':h.areas?.[room]?.icon || (room?'mdi:door-open':'mdi:map-marker-question-outline'), iconEl=this.shadowRoot.querySelector('.room-icon ha-icon');
+      if(iconEl.getAttribute('icon')!==roomIcon)iconEl.setAttribute('icon',roomIcon);
+      this._title.textContent = awayView ? (this._config.away_title || 'Away') : name || `Hello, ${displayName}`;
       const household=this._config.show_household===false ? [] : this._household(person);
       const othersHome=household.filter(p=>p.home);
       let company='';
@@ -399,7 +442,7 @@
         const here=othersHome.filter(p=>p.room && p.room===name), elsewhere=othersHome.filter(p=>!(p.room && p.room===name));
         company=[here.length?`${this._names(here)} here too`:'',elsewhere.length?elsewhere.map(p=>p.room?`${p.name} in ${p.room}`:`${p.name} home`).join(', '):''].filter(Boolean).join(' · ');
       }
-      this._sub.textContent = `${displayName}${usingFallback?resolved.away?'':' · Room not detected yet':this._config.fixed_area?' · Room for this display':manual?' · Pinned on this device':''}${company?' · '+company:''}`;
+      this._sub.textContent = `${name || awayView?displayName:''}${usingFallback?resolved.away?'':' · Not found yet, your default room':this._config.fixed_area?' · Room for this display':manual?' · Pinned on this device':''}${company?' · '+company:''}`.replace(/^ · /,'');
       const listKey=rooms.map(a=>a.area_id+':'+a.name).join('|');
       if (listKey !== this._listKey) {
         this._listKey=listKey; this._select.replaceChildren(); const opt=el('option','Choose a room');opt.value='';this._select.append(opt);
@@ -407,22 +450,22 @@
       }
       if (this.shadowRoot.activeElement !== this._select) this._select.value=room || '';
       this.shadowRoot.querySelector('.auto').setAttribute('aria-pressed',String(!this._manual));
-      let status = this._config.show_room_picker?'No room signal yet. Choose a room to pin its controls here.':'No room signal yet. Open a room from the top navigation.';
-      if (h.connected === false) status = 'Home Assistant is disconnected. Displayed controls may be out of date.';
-      else if(usingFallback) status=resolved.away?'Room status and remote controls while you are away.':'Showing your default room until a stable room location is available.';
-      else if (this._config.fixed_area) status='Fixed room for this display.';
-      else if (manual) status = 'Pinned. Moving rooms will not change these controls. Tap Auto to follow again.';
-      else if (track.ambiguous) status = 'Your tracking devices disagree. Keeping the last room briefly.';
-      else if (raw && raw !== room) status = `Checking ${h.areas[raw].name}… waiting for a steady signal.`;
-      else if (room && !raw) status = 'Room signal paused. Keeping the last room briefly.';
+      let status = picker?'No room found yet. Choose one.':'No room found yet.';
+      if (h.connected === false) status = 'Disconnected. These may be out of date.';
+      else if(usingFallback) status=resolved.away?'':'';
+      else if (this._config.fixed_area) status='';
+      else if (manual) status = 'Pinned. Tap Auto to follow you again.';
+      else if (track.ambiguous) status = 'Your devices are in different rooms. Keeping the last one for now.';
+      else if (raw && raw !== room) status = `Checking ${h.areas[raw].name}…`;
+      else if (room && !raw) status = 'Lost your signal. Keeping the last room for now.';
       else if (room) status = `Automatic${this._config.stabilize_room===false?'':` · waits ${this._stability.dwell/1000}s before switching`}${this._config.pause_on_interaction===false?'':' · pauses while you use controls'}`;
-      else if (!person) status = 'Your login is not linked to a person yet. Open a room from the top navigation.';
-      else if (!track.sensors.length) status = 'No room tracker linked to your person yet. Open a room from the top navigation.';
+      else if (!person) status = 'Your login has no person yet. Link one in Settings → People.';
+      else if (!track.sensors.length) status = 'Choose your room. To follow you by itself, this card needs Bermuda.';
       this._status.textContent=status;
-      this._status.style.display=shortcutsOnly || (usingFallback && !this._config.show_tracking_details) || (room && raw===room && !manual && !this._config.show_tracking_details)?'none':'';
+      this._status.style.display=!status || shortcutsOnly || (usingFallback && !this._config.show_tracking_details) || (room && raw===room && !manual && !this._config.show_tracking_details)?'none':'';
       const configured=this._config.rooms?.[room];
-      this._renderReadings(usingFallback || shortcutsOnly ? null : configured?.readings);
-      let cards=awayView && this._config.away_rooms!==false ? this._roomLinks() : usingFallback && this._config.fallback_cards ? this._config.fallback_cards : configured?.cards || (room && this._config.auto_area_controls!==false ? this._areaEntities(room).slice(0,6).map(e=>({type:'tile',entity:e.entity_id})) : []);
+      this._renderReadings(usingFallback || shortcutsOnly ? null : this._roomReadings(room));
+      let cards=awayView && this._config.away_rooms!==false ? this._roomLinks() : usingFallback && this._config.fallback_cards ? this._config.fallback_cards : (configured?.cards?.length?configured.cards:null) || (room && this._config.auto_area_controls!==false ? this._autoCards(room) : []);
       for(const rule of this._config.card_rules || []) {
         if (matchesRule(rule,h,person,room)) cards=rule.replace ? [...(rule.cards || [])] : [...cards,...(rule.cards || [])];
       }
@@ -439,35 +482,33 @@
         } else if(stillOn.length) {
           const heading={type:'heading',heading:'Still on at home',heading_style:'subtitle',icon:'mdi:home-lightning-bolt-outline'};
           if(this._config.show_all_off!==false) heading.badges=[{type:'button',icon:'mdi:power',text:'All off',tap_action:{action:'perform-action',perform_action:'homeassistant.turn_off',target:{entity_id:stillOn},confirmation:{text:`Turn off ${things(stillOn.length).replace(' on','')} at home?${unsure.length?` ${this._names(unsure)}'s location is unknown.`:''}`}}}];
-          const tiles=stillOn.slice(0,limit).map(entity=>({type:'tile',entity}));
+          const tiles=stillOn.slice(0,limit).map(entity=>({type:'tile',entity,tap_action:{action:'toggle'},vertical:false,half:true}));
           if(stillOn.length>limit) tiles.push({type:'markdown',text_only:true,content:`…and ${stillOn.length-limit} more`});
           cards=[heading,...tiles,...cards];
         } else {
-          cards=[{type:'heading',heading:"Everything's off at home",heading_style:'subtitle',icon:'mdi:home-check-outline'},...cards];
+          cards=[{type:'heading',heading:"Everything's off at home",heading_style:'subtitle',icon:'mdi:lightbulb-off-outline'},...cards];
         }
         if(unsure.length && !othersHome.length) cards.splice(1,0,{type:'markdown',text_only:true,content:`<small>Can't tell if ${this._names(unsure)} ${unsure.length===1?'is':'are'} home.</small>`});
       }
-      const readings = usingFallback ? null : roomReadingsCard(configured?.readings);
-      if(readings) cards = [readings,...cards];
       if(shortcutsOnly)cards=[];
       const uiKey=JSON.stringify([room,cards]);
       if (uiKey !== this._uiKey) {
         this._uiKey=uiKey; this._children=[]; this._controls.replaceChildren();
-        if (!cards.length) this._controls.append(el('div',room ? 'No controls are assigned to this room yet.' : 'Your room shows here once you\'re detected in one.','empty'));
+        if (!cards.length) { if(room && !shortcutsOnly) this._controls.append(el('div','Nothing to control in this room yet.','empty')); }
         else {
           this._controls.append(el('div','Loading controls…','empty'));
           const version=uiKey;
           Promise.resolve().then(()=>window.loadCardHelpers()).then(helpers=> {
             if (this._uiKey !== version || !this.isConnected) return;
-            this._children=cards.map(c=> {const card=helpers.createCardElement(c);card.hass=this._hass;return card;});
+            this._children=cards.map(c=> {if(c.chips)return this._chips(c.chips);const {half,...config}=c;const card=helpers.createCardElement(config);card.hass=this._hass;if(half)card.className='half';return card;});
             this._controls.replaceChildren(...this._children);
-          }).catch(()=> { if(this._uiKey===version) { const b=el('button','Open room controls');b.addEventListener('click',()=>this._navigate(configured?.path || this._config.rooms_path));this._controls.replaceChildren(b); } });
+          }).catch(()=> { if(this._uiKey===version) { const b=el('button','Open room controls');b.addEventListener('click',()=>this._navigate(this._roomPath(room)));this._controls.replaceChildren(b); } });
         }
       }
       for (const c of this._children) c.hass=h;
       // Refresh when a condition changes; keep button positions steady during interaction.
       const comfortKey=this._comfortSuggestions(room,usingFallback).map(c=>c.id+':'+c.name).join('|');
-      const shortcuts = usingFallback ? this._config.fallback_shortcuts || [] : configured?.shortcuts || [];
+      const shortcuts = this._roomShortcuts(room,usingFallback);
       const shortcutStates = JSON.stringify(shortcuts.map(shortcut => {
         const state = h.states[shortcut.entity];
         return [shortcut.id,state?.state,state?.attributes.brightness];
@@ -479,210 +520,214 @@
         const choices=this._suggestions(room,usingFallback);
         this._hasSuggestions=choices.length>0;
         for(const selector of ['.short-title','.caption','.suggestions']) this.shadowRoot.querySelector(selector).style.display=this._config.show_suggestions===false || !this._hasSuggestions?'none':'';
-        for (const c of choices) {const b=el('button');const icon=el('ha-icon');icon.setAttribute('icon',c.icon || 'mdi:gesture-tap-button');b.append(icon,el('span',c.name));b.title=c.context_reason || (c.learned?'Used on several days around this time on this device':'Suggested for this time');b.addEventListener('click',()=>this._run(c,room));this._suggest.append(b);}
+        for (const c of choices) {const b=el('button');let icon;if(!c.icon && h.states[c.entity]){icon=el('ha-state-icon');icon.hass=h;icon.stateObj=h.states[c.entity];}else{icon=el('ha-icon');icon.setAttribute('icon',c.icon || 'mdi:gesture-tap-button');}b.append(icon,el('span',c.name));b.title=c.context_reason || (c.learned?'Used on several days around this time on this device':'Suggested for this time');b.addEventListener('click',()=>this._run(c,room));this._suggest.append(b);}
         if (!choices.length) {for(const selector of ['.short-title','.caption','.suggestions']) this.shadowRoot.querySelector(selector).style.display='none';}
       }
+      if(shortcutsOnly)this._hideEmpty(room);
+    }
+    // Nothing to offer: take no space on the dashboard, but stay reachable while editing it.
+    _hideEmpty(room) {
+      const empty=!this._hasSuggestions || this._config.show_suggestions===false, hide=empty && !this.preview;
+      if(empty && this.preview && !hide) {const caption=this.shadowRoot.querySelector('.caption');caption.style.display='';caption.textContent=`Personal Shortcuts: none for this room yet. Choose some in the settings.`;}
+      if(this.hidden===hide)return;
+      this.hidden=hide;this.style.display=hide?'none':'block';
+      this.dispatchEvent(new CustomEvent('card-visibility-changed',{detail:{value:!hide},bubbles:true,composed:true}));
     }
   }
   class PersonalRoomEditor extends HTMLElement {
-    constructor() {super();this.attachShadow({mode:'open'});}
+    constructor() {super();this.attachShadow({mode:'open'});this._forms=[];this._open=new Set();}
     // Home Assistant hands every change straight back through setConfig. When
     // it is the config this editor just sent, keep the form as it is: rebuilding
     // it would scroll to the top and drop focus on every keystroke or click.
     setConfig(config) {this._config=config;if(this._emitted!==undefined && JSON.stringify(config)===this._emitted)return;this._render();}
-    _emit() {this._emitted=JSON.stringify(this._config);this._key=this._editorKey();this.dispatchEvent(new CustomEvent('config-changed',{detail:{config:this._config},bubbles:true,composed:true}));}
-    set hass(hass) {this._hass=hass;for(const editor of this._editors || [])editor.hass=hass;if(this._roomPreview)this._roomPreview.hass=hass;if(this._temperatureForm)this._temperatureForm.hass=hass;if(this._readingsForm)this._readingsForm.hass=hass;if(this._householdForm)this._householdForm.hass=hass;this._render();}
-    set lovelace(value) {this._lovelace=value;for(const editor of this._editors || [])editor.lovelace=value;}
-    _change(key,value) {this._config={...this._config,[key]:value};this._emit();}
-    _editorKey() {return JSON.stringify([this._config,Object.values(this._hass?.areas || {}).map(a=>[a.area_id,a.name]),this._selectedRoom]);}
-    _roomCardsChanged(target,stack) {
-      if(!Array.isArray(stack.cards))return;
-      if(target==='__fallback__')this._config={...this._config,fallback_cards:stack.cards,fallback_title:stack.title || ''};
-      else this._config={...this._config,rooms:{...this._config.rooms,[target]:{...this._config.rooms?.[target],cards:stack.cards,title:stack.title || ''}}};
-      this._updateRoomPreview();
-      // Keep the nested native editor mounted as fields are typed.
-      this._key=this._editorKey();
-      this._emit();
+    set hass(hass) {const first=!this._hass;this._hass=hass;for(const part of [...this._forms,this._cardsEditor,this._preview])if(part)part.hass=hass;if(first)this._render();}
+    set lovelace(value) {this._lovelace=value;if(this._cardsEditor)this._cardsEditor.lovelace=value;}
+    get _shortcutsOnly() {return this._config.type==='custom:personal-shortcuts-card';}
+    // Only what differs from the default ends up in the config.
+    _save(values,defaults={}) {
+      const next={...this._config};
+      for(const [key,value] of Object.entries(values)) {
+        const empty=value===undefined || value===null || value==='' || (Array.isArray(value) && !value.length);
+        if(empty || value===defaults[key])delete next[key];else next[key]=value;
+      }
+      this._write(next);
     }
-    _previewConfig() {
-      const fallback=this._selectedRoom==='__fallback__',room=this._config.rooms?.[this._selectedRoom];
-      const cards=fallback?this._config.fallback_cards:room?.cards;
-      const title=fallback?this._config.fallback_title:room?.title;
-      const readings = fallback ? null : roomReadingsCard(room?.readings);
-      return {type:'vertical-stack',cards:readings ? [readings,...(cards || [])] : cards || [],...(title?{title}:{})};
+    _saveRoom(area,values) {
+      const room={...this._config.rooms?.[area]};
+      for(const [key,value] of Object.entries(values)) {if(value===undefined)delete room[key];else room[key]=value;}
+      const rooms={...this._config.rooms,[area]:room};
+      if(!Object.keys(room).length)delete rooms[area];
+      const next={...this._config,rooms};if(!Object.keys(rooms).length)delete next.rooms;
+      this._write(next);
     }
-    async _updateRoomPreview() {
-      const host=this._previewHost;if(!host)return;
-      const version=this._previewVersion=(this._previewVersion || 0)+1;
-      const config=this._previewConfig();
-      if(!config.cards.length) {this._roomPreview=null;host.replaceChildren(el('p','No cards yet. Use + below to add the first one.'));return;}
+    _write(next) {
+      this._config=next;this._emitted=JSON.stringify(next);
+      if(this._preview)this._preview.setConfig(this._previewConfig());
+      this.dispatchEvent(new CustomEvent('config-changed',{detail:{config:next},bubbles:true,composed:true}));
+    }
+    _form(schema,data,labels,save,helpers={}) {
+      const form=document.createElement('ha-form');
+      form.hass=this._hass;form.schema=schema;form.data=data;
+      form.computeLabel=field=>labels[field.name] || field.title || field.name;
+      form.computeHelper=field=>helpers[field.name];
+      form.addEventListener('value-changed',event=>{const value=event.detail.value;if(!value || typeof value!=='object')return;event.stopPropagation();form.data=value;save(value);});
+      this._forms.push(form);return form;
+    }
+    _section(title,key,...content) {
+      const box=el('details'),head=el('summary',title);box.open=this._open.has(key);
+      box.addEventListener('toggle',()=>{if(box.open)this._open.add(key);else this._open.delete(key);});
+      box.append(head,...content);return box;
+    }
+    _previewConfig() {return {...this._config,type:'custom:personal-room-card',fixed_area:this._room,show_suggestions:true};}
+    _render() {
+      if(!this._config || !this._hass)return;
+      this._forms=[];this._cardsEditor=null;this._preview=null;
+      this.shadowRoot.innerHTML='<style>:host{display:block;color:var(--primary-text-color)}.settings{display:grid;gap:12px}h3{margin:12px 0 0;font-size:16px;font-weight:500}p{margin:0;font-size:13px;color:var(--secondary-text-color);line-height:1.5}details{border:1px solid var(--divider-color);border-radius:12px;padding:0 12px}details[open]{padding-bottom:12px}summary{cursor:pointer;padding:14px 0;font-weight:500;font-size:14px}summary:focus-visible{outline:2px solid var(--primary-color);border-radius:8px}details>*+*{margin-top:8px}button{font:inherit;font-size:14px;color:var(--primary-color);background:none;border:0;padding:8px 0;cursor:pointer;justify-self:start}</style>';
+      const panel=el('div',undefined,'settings');
+      panel.append(this._basics());
+      panel.append(el('h3','Rooms'),el('p',this._shortcutsOnly?'A room offers its own scenes and scripts until you choose shortcuts.':'Rooms fill themselves. Pick one to change it.'));
+      const host=el('div',undefined,'settings');panel.append(this._roomPicker(host),host);
+      this._renderRoom(host);
+      if(!this._shortcutsOnly)panel.append(this._away());
+      panel.append(this._switching(),this._more());
+      this.shadowRoot.append(panel);
+    }
+    _basics() {
+      const c=this._config;
+      return this._form(
+        [{name:'fallback_area',selector:{area:{}}},{name:'fixed_area',selector:{area:{}}}],
+        {fallback_area:c.fallback_area || undefined,fixed_area:c.fixed_area || undefined},
+        {fallback_area:'Default room',fixed_area:'Always show this room'},
+        v=>this._save({fallback_area:v.fallback_area,fixed_area:v.fixed_area}),
+        {fallback_area:'Until you are found in a room.',fixed_area:'For a tablet on the wall. Leave empty to follow you.'});
+    }
+    _roomPicker(host) {
+      const options=Object.values(this._hass.areas || {}).sort((a,b)=>a.name.localeCompare(b.name)).map(a=>({value:a.area_id,label:a.name}));
+      if(!this._shortcutsOnly)options.push({value:'__fallback__',label:'No room found'});
+      if(!options.some(o=>o.value===this._room))this._room=undefined;
+      return this._form([{name:'room',selector:{select:{mode:'dropdown',options}}}],{room:this._room},{room:'Room'},v=>{
+        this._room=v.room || undefined;this._forms=this._forms.filter(form=>!host.contains(form));this._cardsEditor=null;this._preview=null;this._renderRoom(host);
+      });
+    }
+    _renderRoom(host) {
+      host.replaceChildren();
+      const area=this._room;if(!area)return;
+      const fallback=area==='__fallback__', room=this._config.rooms?.[area] || {};
+      host.append(this._shortcuts(fallback?this._config.fallback_shortcuts:room.shortcuts,list=>fallback?this._save({fallback_shortcuts:list}):this._saveRoom(area,{shortcuts:list})));
+      if(!fallback)host.append(this._section('Heating and fan tips','tips',this._tips(area)));
+      if(!this._shortcutsOnly) {
+        if(!fallback)host.append(this._section('Sensors','sensors',this._sensors(area)));
+        const cards=el('div');cards.append(el('p','Loading…'));
+        host.append(this._section('Own cards','cards',el('p',fallback?'Shown instead of a room.':'These replace the automatic controls.'),cards));
+        this._mountCards(cards,area);
+        if(!fallback) {
+          const preview=document.createElement('personal-room-card');preview.preview=true;preview.setConfig(this._previewConfig());preview.hass=this._hass;
+          this._preview=preview;host.append(preview);
+        }
+      }
+      if(!fallback && this._config.rooms?.[area]) {
+        const reset=el('button','Reset this room');reset.type='button';
+        reset.addEventListener('click',()=>{if(!window.confirm('Remove your settings for this room?'))return;const rooms={...this._config.rooms};delete rooms[area];this._save({rooms:Object.keys(rooms).length?rooms:undefined});this._renderRoom(host);});
+        host.append(reset);
+      }
+    }
+    _shortcuts(list,save) {
+      const kept=[...(list || [])];
+      return this._form(
+        [{name:'entities',selector:{entity:{multiple:true,domain:SHORTCUT_DOMAINS}}}],
+        {entities:[...new Set(kept.map(s=>s.entity).filter(Boolean))]},{entities:'Shortcuts'},
+        v=>{
+          const ids=(v.entities || []).filter(Boolean);
+          // Keep shortcuts written in YAML, with their own name, action and data.
+          const old=kept.filter(s=>!s.entity || ids.includes(s.entity));
+          const next=[...old,...ids.filter(id=>!old.some(s=>s.entity===id)).map(id=>({id,entity:id}))];
+          kept.splice(0,kept.length,...next);save(next.length?next:undefined);
+        },{entities:'One tap: runs a scene or script, or turns something on or off.'});
+    }
+    _sensors(area) {
+      const readings=this._config.rooms?.[area]?.readings || {};
+      const labels={carbon_dioxide_warning:'CO₂ turns amber at',carbon_dioxide_high:'CO₂ turns red at'};
+      for(const slot of ROOM_READING_SLOTS)labels[slot.name]=slot.label;
+      return this._form(
+        [...ROOM_READING_SLOTS.map(slot=>({name:slot.name,selector:{entity:{domain:slot.domain,device_class:slot.deviceClass,multiple:slot.name==='window'}}})),
+          ...['carbon_dioxide_warning','carbon_dioxide_high'].map(name=>({name,selector:{number:{min:400,max:10000,step:50,mode:'box',unit_of_measurement:'ppm'}}}))],
+        {carbon_dioxide_warning:1000,carbon_dioxide_high:2000,...readings,window:readingEntities(readings.window)},labels,
+        v=>{
+          const next={};
+          for(const [key,value] of Object.entries(v)) {
+            const unset=value===undefined || value===null || value==='' || (Array.isArray(value) && !value.length);
+            if(!unset && value!=={carbon_dioxide_warning:1000,carbon_dioxide_high:2000}[key])next[key]=value;
+          }
+          this._saveRoom(area,{readings:Object.keys(next).length?next:undefined});
+        },{temperature:'Empty: found by itself.'});
+    }
+    _tips(area) {
+      const unit=this._hass.config?.unit_system?.temperature || '°C', base=comfortDefaults(unit), saved=this._config.temperature_suggestions?.[area] || {};
+      const number={number:{min:unit==='°F'?40:5,max:unit==='°F'?95:35,step:unit==='°F'?1:0.5,mode:'box',unit_of_measurement:unit}};
+      return this._form(
+        [{name:'enabled',selector:{boolean:{}}},{name:'cold_below',selector:number},{name:'target_temperature',selector:number},{name:'warm_above',selector:number},
+          {name:'heater_entity',selector:{entity:{domain:'climate'}}},{name:'fan_entity',selector:{entity:{domain:'fan'}}},{name:'temperature_entity',selector:{entity:{domain:'sensor',device_class:'temperature'}}},{name:'window_entity',selector:{entity:{domain:'binary_sensor'}}},{name:'allow_home_fallback',selector:{boolean:{}}}],
+        {enabled:false,allow_home_fallback:false,...base,...saved},
+        {enabled:'Offer heating or a fan when needed',cold_below:'Offer heating below',target_temperature:'Heat to',warm_above:'Offer the fan above',heater_entity:'Heater',fan_entity:'Fan',temperature_entity:'Temperature sensor',window_entity:'Window sensor',allow_home_fallback:'Also when this is the default room'},
+        v=>this._save({temperature_suggestions:{...this._config.temperature_suggestions,[area]:v}}),
+        {enabled:'Nothing runs by itself.',heater_entity:'Empty: the one in this room.'});
+    }
+    async _mountCards(host,area) {
+      const fallback=area==='__fallback__';
+      const read=()=>fallback?{cards:this._config.fallback_cards,title:this._config.fallback_title}:this._config.rooms?.[area] || {};
       try {
         const helpers=await window.loadCardHelpers();
-        if(version!==this._previewVersion || !host.isConnected)return;
-        const card=helpers.createCardElement(config);card.preview=true;card.hass=this._hass;
-        this._roomPreview=card;host.replaceChildren(card);
-      } catch {if(version===this._previewVersion)host.replaceChildren(el('p','Preview unavailable. Your card configuration is preserved.'));}
-    }
-    async _mountCards(host,target) {
-      try {
-        const helpers=await window.loadCardHelpers();
-        const card=helpers.createCardElement({type:'vertical-stack',cards:[]});
-        const editor=await card.constructor.getConfigElement();
-        if(!host.isConnected)return;
-        const room=this._config.rooms?.[target];
-        const cards=target==='__fallback__'?this._config.fallback_cards:room?.cards;
-        const title=target==='__fallback__'?this._config.fallback_title:room?.title;
+        helpers.createCardElement({type:'vertical-stack',cards:[]});
+        await customElements.whenDefined('hui-vertical-stack-card');
+        const editor=await customElements.get('hui-vertical-stack-card').getConfigElement();
+        if(this._room!==area || !host.isConnected)return;
+        const {cards,title}=read();
         editor.hass=this._hass;editor.lovelace=this._lovelace || {views:[]};
         editor.setConfig({type:'vertical-stack',cards:cards || [],...(title?{title}:{})});
-        editor.addEventListener('config-changed',event=>{event.stopPropagation();this._roomCardsChanged(target,event.detail.config);});
-        this._editors.push(editor);host.replaceChildren(editor);
-      } catch(error) {host.replaceChildren(el('p','The Home Assistant card editor could not load. Close and reopen this editor to retry.'));}
+        editor.addEventListener('config-changed',event=>{
+          event.stopPropagation();const stack=event.detail.config;if(!Array.isArray(stack?.cards))return;
+          const list=stack.cards.length?stack.cards:undefined, heading=stack.title || undefined;
+          editor.setConfig(stack);
+          if(fallback)this._save({fallback_cards:list,fallback_title:heading});else this._saveRoom(area,{cards:list,title:heading});
+        });
+        this._cardsEditor=editor;host.replaceChildren(editor);
+      } catch {host.replaceChildren(el('p','Could not open the card editor. Your cards are safe.'));}
     }
-    _roomReadingsSettings(panel, roomId) {
-      panel.append(el('h3','Room readings'));
-      const form = document.createElement('ha-form');
-      this._readingsForm = form;
-      form.hass = this._hass;
-      panel.append(el('p','Temperature and humidity appear beside the room name, with CO₂ below on the right. CO₂ warnings change the icon and colour; phone notifications are managed separately.'));
-      form.schema = [...ROOM_READING_SLOTS.map(slot => ({
-        name:slot.name,
-        selector:{entity:{domain:slot.domain,device_class:slot.deviceClass,multiple:slot.name === 'window'}}
-      })),...['carbon_dioxide_warning','carbon_dioxide_high'].map(name => ({
-        name,selector:{number:{min:400,max:10000,step:50,mode:'box',unit_of_measurement:'ppm'}}
-      }))];
-      const labels = {carbon_dioxide_warning:'CO₂ amber warning at (ppm)',carbon_dioxide_high:'CO₂ red warning at (ppm)'};
-      form.computeLabel = field => labels[field.name] || ROOM_READING_SLOTS.find(slot => slot.name === field.name)?.label || field.name;
-      const readings = this._config.rooms[roomId]?.readings || {};
-      form.data = {carbon_dioxide_warning:1000,carbon_dioxide_high:2000,...readings,window:readingEntities(readings.window)};
-      form.addEventListener('value-changed', event => {
-        if (!event.detail.value || typeof event.detail.value !== 'object') return;
-        event.stopPropagation();
-        const rooms = this._config.rooms;
-        this._change('rooms',{...rooms,[roomId]:{...rooms[roomId],readings:event.detail.value}});
-        this._key = this._editorKey();
-        this._updateRoomPreview();
-      });
-      panel.append(form);
+    _away() {
+      const c=this._config, defaults={show_household:true,show_still_on:true,show_all_off:true,away_rooms:true,still_on_limit:8};
+      return this._section('While you are away','away',this._form(
+        [...['show_still_on','show_all_off','away_rooms','show_household'].map(name=>({name,selector:{boolean:{}}})),
+          {name:'still_on_limit',selector:{number:{min:1,max:30,step:1,mode:'box'}}},
+          {name:'still_on_exclude',selector:{entity:{domain:['light','fan','media_player','climate'],multiple:true}}},
+          {name:'household_exclude',selector:{entity:{domain:'person',multiple:true}}},{name:'away_title',selector:{text:{}}}],
+        {...defaults,...Object.fromEntries(Object.keys(defaults).filter(key=>c[key]!==undefined).map(key=>[key,c[key]])),still_on_exclude:c.still_on_exclude || [],household_exclude:c.household_exclude || [],away_title:c.away_title || ''},
+        {show_still_on:'Show what is still on',show_all_off:'All off button',away_rooms:'List the rooms',show_household:'Show who else is home',still_on_limit:'Show at most',still_on_exclude:'Never list as still on',household_exclude:'Not in the household',away_title:'Title'},
+        v=>this._save(v,defaults),
+        {show_all_off:'Only when nobody else is home.',household_exclude:'For example a tablet’s login.'}));
     }
-    _roomSettings(panel,areas) {
-      panel.append(el('h3','Cards for each room'));
-      panel.append(el('p','Pick a room, then add cards with +.'));
-      const configured=Object.keys(this._config.rooms || {});
-      if(!this._selectedRoom || (this._selectedRoom!=='__fallback__' && !configured.includes(this._selectedRoom)))this._selectedRoom=configured[0] || '__fallback__';
-      const select=el('select');select.setAttribute('aria-label','Edit cards for room');
-      for(const id of configured) {const option=el('option',areas.find(a=>a.area_id===id)?.name || id);option.value=id;select.append(option);}
-      const fallback=el('option','Default / away cards');fallback.value='__fallback__';select.append(fallback);select.value=this._selectedRoom;
-      select.addEventListener('change',()=>{this._selectedRoom=select.value;this._key=null;this._render();});panel.append(select);
-      const add=el('select');add.setAttribute('aria-label','Add a room');const placeholder=el('option','Add a room…');placeholder.value='';add.append(placeholder);
-      for(const area of areas.filter(a=>!configured.includes(a.area_id))) {const option=el('option',area.name);option.value=area.area_id;add.append(option);}
-      add.addEventListener('change',()=>{if(!add.value)return;this._selectedRoom=add.value;this._change('rooms',{...this._config.rooms,[add.value]:{cards:[]}});this._key=null;this._render();});panel.append(add);
-      if(this._selectedRoom!=='__fallback__') {
-        const remove=el('button','Remove this room');remove.type='button';remove.addEventListener('click',()=>{if(!window.confirm('Remove this room configuration and its cards?'))return;const rooms={...this._config.rooms};delete rooms[this._selectedRoom];this._selectedRoom=null;this._change('rooms',rooms);this._key=null;this._render();});panel.append(remove);
-      }
-      panel.append(el('p',this._selectedRoom==='__fallback__'?'Used when away or no stable location is available. Choose the default room below.':'Shown when someone is in this room.'));
-      this._readingsForm = null;
-      if (this._selectedRoom !== '__fallback__') this._roomReadingsSettings(panel, this._selectedRoom);
-      const previewLabel=this._selectedRoom==='__fallback__'?'Default / away cards':areas.find(a=>a.area_id===this._selectedRoom)?.name || this._selectedRoom;
-      panel.append(el('h3','Preview · '+previewLabel));
-      this._previewHost=el('div');this._previewHost.setAttribute('aria-label','Room cards preview');panel.append(this._previewHost);this._updateRoomPreview();
-      const host=el('div');host.append(el('p','Loading Home Assistant card editor…'));panel.append(host);this._mountCards(host,this._selectedRoom);
+    _switching() {
+      const c=this._config, shared=this._shortcutsOnly;
+      const defaults={room_switch_delay:30,room_loss_grace:90,interaction_hold:20}, off={room_switch_delay:'stabilize_room',room_loss_grace:'hold_last_room',interaction_hold:'pause_on_interaction'}, max={room_switch_delay:300,room_loss_grace:600,interaction_hold:120};
+      const seconds=name=>({name,selector:{number:{min:0,max:max[name],step:1,mode:'box',unit_of_measurement:'s'}}});
+      return this._section('Switching rooms','switching',this._form(
+        [...(shared?[{name:'follow_room_timing',selector:{boolean:{}}}]:[]),...Object.keys(defaults).map(seconds),{name:'require_home',selector:{boolean:{}}}],
+        {...(shared?{follow_room_timing:c.follow_room_timing!==false}:{}),...Object.fromEntries(Object.keys(defaults).map(key=>[key,c[off[key]]===false?0:timingSeconds(c[key],defaults[key],max[key])])),require_home:!!c.require_home},
+        {follow_room_timing:'Same as the room card',room_switch_delay:'Switch after',room_loss_grace:'Keep the last room for',interaction_hold:'Wait after a tap',require_home:'Only while you are home'},
+        // 0 seconds is off, so the older on/off options are no longer needed.
+        v=>this._save({...v,stabilize_room:undefined,hold_last_room:undefined,pause_on_interaction:undefined},{...defaults,follow_room_timing:true,require_home:false}),
+        {room_switch_delay:'Raise this if the card jumps between rooms.',room_loss_grace:'When your signal drops.'}));
     }
-    _temperatureSettings(panel,areas) {
-      panel.append(el('h3','Temperature-aware suggestions'));
-      panel.append(el('p','Offer heating or a fan when the room needs it. Nothing runs by itself.'));
-      const configured=this._config.temperature_suggestions || {};
-      if(!areas.some(a=>a.area_id===this._temperatureRoom))this._temperatureRoom=Object.keys(configured)[0] || areas[0]?.area_id;
-      const select=el('select');select.setAttribute('aria-label','Room for temperature suggestions');
-      for(const area of areas){const option=el('option',area.name);option.value=area.area_id;select.append(option);}select.value=this._temperatureRoom || '';
-      select.addEventListener('change',()=>{this._temperatureRoom=select.value;this._key=null;this._render();});panel.append(select);
-      if(!this._temperatureRoom)return;
-      const cfg=configured[this._temperatureRoom] || {};
-      const form=document.createElement('ha-form');this._temperatureForm=form;form.hass=this._hass;
-      const labels={enabled:'Enable temperature suggestions for this room',allow_home_fallback:'Also suggest for the default room while I am home',temperature_entity:'Room temperature sensor',heater_entity:'Heater to suggest',fan_entity:'Fan controls to suggest (optional)',window_entity:'Window sensor (optional)',cold_below:'Suggest heating below (°C)',warm_above:'Suggest cooling above (°C)',target_temperature:'Suggested heating target (°C)'};
-      form.schema=[{name:'enabled',selector:{boolean:{}}},{name:'allow_home_fallback',selector:{boolean:{}}},{name:'temperature_entity',selector:{entity:{domain:'sensor',device_class:'temperature'}}},{name:'heater_entity',selector:{entity:{domain:'climate'}}},{name:'fan_entity',selector:{entity:{domain:'fan'}}},{name:'window_entity',selector:{entity:{domain:'binary_sensor'}}},...['cold_below','warm_above','target_temperature'].map(name=>({name,selector:{number:{min:5,max:35,step:0.5,mode:'box'}}}))];
-      form.computeLabel=s=>labels[s.name] || s.name;
-      form.data={enabled:false,allow_home_fallback:false,cold_below:19,warm_above:25,target_temperature:20,...cfg};
-      form.addEventListener('value-changed',event=>{if(!event.detail.value || typeof event.detail.value!=='object')return;event.stopPropagation();const map=this._config.temperature_suggestions || {};const next={...map,[this._temperatureRoom]:{...map[this._temperatureRoom],...event.detail.value}};form.data=next[this._temperatureRoom];this._config={...this._config,temperature_suggestions:next};this._key=this._editorKey();this._emit();});
-      panel.append(form);
-    }
-    _render() {
-      if(!this._config)return;
-      const areas=Object.values(this._hass?.areas || {}).sort((a,b)=>a.name.localeCompare(b.name));
-      const key=this._editorKey();if(key===this._key)return;this._key=key;this._editors=[];this._previewVersion=(this._previewVersion || 0)+1;this._previewHost=null;this._roomPreview=null;
-      this.shadowRoot.innerHTML='<style>:host{display:block;color:var(--primary-text-color)}.settings{display:grid;gap:12px;padding:8px}label{display:flex;align-items:center;gap:12px;min-height:36px;font-size:14px}input{width:18px;height:18px;accent-color:var(--primary-color)}select{padding:10px;font:inherit;color:var(--primary-text-color);background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:8px;width:100%}p{font-size:13px;color:var(--secondary-text-color);line-height:1.5}h3{margin:12px 0 0;font-size:15px}</style>';
-      const panel=el('div',undefined,'settings');
-      if(this._config.type!=='custom:personal-shortcuts-card')this._roomSettings(panel,areas);
-      this._temperatureSettings(panel,areas);
-      panel.append(el('h3','Automatic room controls'));
-      const followsTiming=this._config.type==='custom:personal-shortcuts-card' && this._config.follow_room_timing!==false;
-      const linkedTiming=ROOM_TIMINGS.get(`personal-room:v1:${location.origin}:${this._hass?.user?.id || 'anonymous'}:${this._config.storage_id || 'wip'}`);
-      const options=[
-        ['stabilize_room','Wait for a steady room signal',true],
-        ['hold_last_room','Keep the last room through brief signal loss',true],
-        ['pause_on_interaction','Pause switching while controls are being used',true],
-        ['require_home','Only follow the person’s room while they are home',false],
-        ['auto_area_controls','Use area controls when no room cards are configured',true],
-        ['hide_unavailable','Hide unavailable controls (may move other controls)',false],
-        ['show_suggestions','Show useful shortcuts',true],
-        ['learn_shortcuts','Learn from shortcut taps on this device',true],
-        ['show_tracking_details','Show tracking details below the room name',false],
-        ['show_room_navigation','Show a Browse rooms button',false],
-        ['show_room_picker','Show room selection, Auto and Pin (shared displays)',false],
-        ['show_household','Show who else is home',true],
-        ['show_still_on','When away: show what is still on at home',true],
-        ['show_all_off','When away and nobody else is home: offer All off',true]
-      ];
-      if(this._config.type==='custom:personal-shortcuts-card')options.unshift(['follow_room_timing','Follow the room card’s switching timings',true]);
-      for(const [name,label,fallback] of options) {const row=el('label');const check=el('input');check.type='checkbox';check.disabled=followsTiming && ['stabilize_room','hold_last_room','pause_on_interaction'].includes(name);check.checked=followsTiming && linkedTiming && ['stabilize_room','hold_last_room','pause_on_interaction'].includes(name)?linkedTiming[['stabilize_room','hold_last_room','pause_on_interaction'].indexOf(name)]>0:this._config[name]===undefined?fallback:!!this._config[name];check.addEventListener('change',()=>this._change(name,check.checked));row.append(check,el('span',label));panel.append(row);}
-      panel.append(el('h3','Room switching timings'));
-      panel.append(el('p','The suggestions card uses these timings unless it has its own.'));
-      const presets=el('div');presets.style.cssText='display:flex;gap:8px;flex-wrap:wrap';
-      for(const [label,delay,grace,hold] of [['Responsive',10,45,10],['Balanced',30,90,20],['Extra steady',60,180,30]]) {
-        const button=el('button',label);button.type='button';button.addEventListener('click',()=>{
-          this._config={...this._config,stabilize_room:true,hold_last_room:true,pause_on_interaction:true,room_switch_delay:delay,room_loss_grace:grace,interaction_hold:hold,follow_room_timing:false};
-          this._emit();this._key=null;this._render();
-        });presets.append(button);
-      }panel.append(presets);
-      for(const [key,label,fallback,max,enabled] of [['room_switch_delay','New room must stay detected (seconds)',30,300,'stabilize_room'],['room_loss_grace','Keep last room after signal loss (seconds)',90,600,'hold_last_room'],['interaction_hold','Wait after using a control (seconds)',20,120,'pause_on_interaction']]) {
-        const row=el('label');row.className='timing';const input=el('input');input.type='number';input.min='0';input.max=String(max);input.step='1';input.value=String(followsTiming && linkedTiming?linkedTiming[['room_switch_delay','room_loss_grace','interaction_hold'].indexOf(key)]/1000:timingSeconds(this._config[key],fallback,max));input.disabled=followsTiming || this._config[enabled]===false;input.setAttribute('aria-label',label);input.style.cssText='width:100px;height:auto;min-height:36px;margin-left:auto;padding:6px;border-radius:6px;border:1px solid var(--divider-color);color:var(--primary-text-color);background:var(--card-background-color)';
-        input.addEventListener('change',()=>{if(!Number.isFinite(input.valueAsNumber))return;const value=timingSeconds(input.valueAsNumber,fallback,max);input.value=String(value);this._change(key,value);});row.append(el('span',label),input);panel.append(row);
-      }
-      panel.append(el('h3','Fixed room for a smart display'));
-      const select=el('select');select.setAttribute('aria-label','Fixed room for a smart display');const auto=el('option','Follow the signed-in person');auto.value='';select.append(auto);
-      for(const area of areas) {const o=el('option',area.name);o.value=area.area_id;select.append(o);}select.value=this._config.fixed_area || '';select.addEventListener('change',()=>this._change('fixed_area',select.value || null));panel.append(select);
-      panel.append(el('h3','Default room when away or location is unknown'));
-      const fallbackSelect=el('select');fallbackSelect.setAttribute('aria-label','Default room');const noFallback=el('option','No default room');noFallback.value='';fallbackSelect.append(noFallback);
-      for(const area of areas) {const o=el('option',area.name);o.value=area.area_id;fallbackSelect.append(o);}fallbackSelect.value=this._config.fallback_area || '';fallbackSelect.addEventListener('change',()=>this._change('fallback_area',fallbackSelect.value || null));panel.append(fallbackSelect);
-      this._householdSettings(panel);
-      panel.append(el('p','More rules (card_rules) are set in YAML; see the README.'));
-      this.shadowRoot.append(panel);this._key=this._editorKey();
-    }
-    _householdSettings(panel) {
-      panel.append(el('h3','Household & away'));
-      panel.append(el('p','Who lives here, and what shows while you\'re away.'));
-      const form=document.createElement('ha-form');this._householdForm=form;form.hass=this._hass;
-      form.schema=[
-        {name:'household_exclude',selector:{entity:{domain:'person',multiple:true}}},
-        {name:'away_title',selector:{text:{}}},
-        {name:'away_rooms',selector:{boolean:{}}},
-        {name:'still_on_limit',selector:{number:{min:1,max:30,step:1,mode:'box'}}},
-        {name:'still_on_exclude',selector:{entity:{domain:['light','fan','media_player','climate'],multiple:true}}}
-      ];
-      const labels={household_exclude:'Not part of the household (kiosk or tablet logins)',away_title:'Title while away (default: your home name)',away_rooms:'While away, list every room with controls',still_on_limit:'"Still on at home": tiles before "…and N more"',still_on_exclude:'Never list these as still on'};
-      form.computeLabel=field=>labels[field.name] || field.name;
-      const c=this._config;
-      form.data={household_exclude:c.household_exclude || [],away_title:c.away_title || '',away_rooms:c.away_rooms!==false,still_on_limit:c.still_on_limit || 8,still_on_exclude:c.still_on_exclude || []};
-      form.addEventListener('value-changed',event=>{
-        const v=event.detail.value;if(!v || typeof v!=='object')return;event.stopPropagation();
-        const next={...this._config};
-        for(const key of ['household_exclude','still_on_exclude']) {if(v[key]?.length)next[key]=v[key];else delete next[key];}
-        if(v.away_title)next.away_title=v.away_title;else delete next.away_title;
-        if(v.away_rooms===false)next.away_rooms=false;else delete next.away_rooms;
-        if(v.still_on_limit && v.still_on_limit!==8)next.still_on_limit=v.still_on_limit;else delete next.still_on_limit;
-        this._config=next;form.data=v;this._key=this._editorKey();
-        this._emit();
-      });
-      panel.append(form);
+    _more() {
+      const c=this._config, own=this._shortcutsOnly, defaults={show_suggestions:true,learn_shortcuts:true,hide_unavailable:false,show_tracking_details:false,show_room_navigation:false,auto_area_controls:true,auto_readings:true};
+      const names=own?['learn_shortcuts']:['show_suggestions','learn_shortcuts','hide_unavailable','auto_area_controls','auto_readings','show_room_navigation','show_tracking_details'];
+      const picker=c.show_room_picker===undefined?'auto':c.show_room_picker?'on':'off';
+      return this._section('More','more',this._form(
+        [...names.map(name=>({name,selector:{boolean:{}}})),...(own?[]:[{name:'picker',selector:{select:{mode:'dropdown',options:[{value:'auto',label:'When you have no tracker'},{value:'on',label:'Always'},{value:'off',label:'Never'}]}}}])],
+        {...Object.fromEntries(names.map(name=>[name,c[name]===undefined?defaults[name]:!!c[name]])),...(own?{}:{picker})},
+        {show_suggestions:'Shortcuts',learn_shortcuts:'Learn which shortcuts you use when',hide_unavailable:'Hide what is unavailable',auto_area_controls:'Fill rooms by itself',auto_readings:'Find room sensors by itself',show_room_navigation:'Browse rooms button',show_tracking_details:'Tracking details',picker:'Room menu'},
+        ({picker:choice,...v})=>this._save({...v,...(own?{}:{show_room_picker:choice==='on'?true:choice==='off'?false:undefined})},defaults),
+        {learn_shortcuts:'Stays on this device.'}),
+        el('p','Rules per person (card_rules) are set in YAML.'));
     }
   }
   if (!customElements.get('personal-room-card-editor')) customElements.define('personal-room-card-editor',PersonalRoomEditor);
@@ -699,8 +744,41 @@
     if(/pixel|iphone|galaxy|phone|sm-[asgf]\d|oneplus|fairphone|nothing/.test(text)) return {label:'Phone',icon:'mdi:cellphone'};
     return {label:device.name || 'Battery',icon:'mdi:battery'};
   };
+  const signedIn=h=>h.user?.id?Object.values(h.states).find(s=>s.entity_id.startsWith('person.') && s.attributes.user_id===h.user.id):undefined;
+  /** Everything the signed-in person's own devices report. */
+  const ownStates=(h,person)=>{
+    const devices=new Set((person?.attributes.device_trackers || []).map(id=>h.entities?.[id]?.device_id).filter(Boolean));
+    // Your other companion-app devices (laptop, tablet) are rarely trackers of your person, because a tablet left at home
+    // would keep you "home". They are named after you by the app ("Alex's iPad"), so find those too.
+    const names=[person?.attributes.friendly_name,h.user?.name].filter(n=>n && n.length>1).map(n=>n.toLowerCase());
+    for(const entry of Object.values(h.entities || {})) {
+      if(entry.platform!=='mobile_app' || !entry.device_id || !entry.entity_id.startsWith('device_tracker.')) continue;
+      const name=(h.devices?.[entry.device_id]?.name_by_user || h.devices?.[entry.device_id]?.name || '').toLowerCase().replace(/[’`]/g,"'");
+      if(names.some(n=>name.startsWith(n+"'s ") || name.startsWith(n+"s' ") || name.endsWith(' '+n))) devices.add(entry.device_id);
+    }
+    return Object.values(h.states).filter(s=>devices.has(h.entities?.[s.entity_id]?.device_id));
+  };
+  const ownBatteries=(h,idsOnly=false)=>{
+    const own=ownStates(h,signedIn(h)), list=own.filter(s=>s.entity_id.startsWith('sensor.') && s.attributes.device_class==='battery');
+    if(idsOnly)return list.map(s=>s.entity_id);
+    return list.filter(stateOK).map(s=>{
+      const id=h.entities[s.entity_id].device_id, state=chargeState(h,own,id)?.state?.toLowerCase();
+      return {entity:s.entity_id,charging:['charging','full','charged'].includes(state),...deviceKind(h.devices?.[id] || {})};
+    });
+  };
+  const chargeState=(h,own,deviceId)=>own.find(x=>h.entities?.[x.entity_id]?.device_id===deviceId && (h.entities?.[x.entity_id]?.translation_key==='battery_state' || /battery_state(?:_\d+)?$/.test(x.entity_id)));
+  // Shared with the other cards in this bundle.
+  window.personalCards={el,signedIn,ownBatteries};
   class PersonalStatusPills extends HTMLElement {
     constructor() {super();this.attachShadow({mode:'open'});}
+    static getStubConfig() {return {};}
+    static getConfigForm() {
+      return {
+        schema:[{name:'hide',selector:{entity:{multiple:true,domain:'sensor',device_class:'battery'}}},{name:'hide_alarm',selector:{boolean:{}}}],
+        computeLabel:field=>({hide:'Leave out',hide_alarm:'Hide the next alarm'})[field.name],
+        computeHelper:field=>field.name==='hide'?'Your devices show by themselves.':undefined
+      };
+    }
     setConfig(config) {this._config=config;this._key='';this._render();}
     set hass(hass) {this._hass=hass;this._render();}
     getCardSize() {return 1;}
@@ -712,20 +790,11 @@
       const h=this._hass;
       const person=h.user?.id?Object.values(h.states).find(s=>s.entity_id.startsWith('person.') && s.attributes.user_id===h.user.id):undefined;
       const profile=this._config.profiles?.[person?.entity_id] || {};
-      const devices=new Set((person?.attributes.device_trackers || []).map(id=>h.entities?.[id]?.device_id).filter(Boolean));
-      // Your other companion-app devices (laptop, tablet) are rarely trackers of your person, because a tablet left at home
-      // would keep you "home". They are named after you by the app ("Alex's iPad"), so find those too.
-      const names=[person?.attributes.friendly_name,h.user?.name].filter(n=>n && n.length>1).map(n=>n.toLowerCase());
-      for(const entry of Object.values(h.entities || {})) {
-        if(entry.platform!=='mobile_app' || !entry.device_id || !entry.entity_id.startsWith('device_tracker.')) continue;
-        const name=(h.devices?.[entry.device_id]?.name_by_user || h.devices?.[entry.device_id]?.name || '').toLowerCase().replace(/[’`]/g,"'");
-        if(names.some(n=>name.startsWith(n+"'s ") || name.startsWith(n+"s' ") || name.endsWith(' '+n))) devices.add(entry.device_id);
-      }
-      const own=Object.values(h.states).filter(s=>devices.has(h.entities?.[s.entity_id]?.device_id));
+      const own=ownStates(h,person);
       const stale=s=>!stateOK(s) && Date.now()-Date.parse(s.last_changed)>86400000;
-      const specs=profile.devices ? profile.devices.map(spec=>spec.label ? spec : {...deviceKind(h.devices?.[h.entities?.[spec.entity]?.device_id] || {}),...spec,label:deviceKind(h.devices?.[h.entities?.[spec.entity]?.device_id] || {}).label}) : own.filter(s=>s.entity_id.startsWith('sensor.') && s.attributes.device_class==='battery' && !stale(s)).map(s=>{
+      const specs=profile.devices ? profile.devices.map(spec=>spec.label ? spec : {...deviceKind(h.devices?.[h.entities?.[spec.entity]?.device_id] || {}),...spec,label:deviceKind(h.devices?.[h.entities?.[spec.entity]?.device_id] || {}).label}) : own.filter(s=>s.entity_id.startsWith('sensor.') && s.attributes.device_class==='battery' && !stale(s) && !this._config.hide?.includes(s.entity_id)).map(s=>{
         const deviceId=h.entities[s.entity_id].device_id;
-        const charging=own.find(x=>h.entities?.[x.entity_id]?.device_id===deviceId && (h.entities?.[x.entity_id]?.translation_key==='battery_state' || /battery_state(?:_\d+)?$/.test(x.entity_id)));
+        const charging=chargeState(h,own,deviceId);
         const device=h.devices?.[deviceId] || {};
         return {entity:s.entity_id,state_entity:charging?.entity_id,...deviceKind(device)};
       }).sort((a,b)=>KINDS.indexOf(a.label)-KINDS.indexOf(b.label));
@@ -736,7 +805,7 @@
         return {entity:spec.entity,text,icon:charging?'mdi:battery-charging':spec.icon || 'mdi:battery',highlight:full || charging,title:stateOK(s) ? `${spec.label}: ${s.state}%. ${full?'Fully charged':charging?'Charging':charge==='not_charging'?'Not charging':charge==='discharging'?'On battery':'Charging status unavailable'}. Tap for details.` : 'This device is not reporting its battery.'};
       });
       const alarmId=profile.alarm_entity || own.find(s=>h.entities?.[s.entity_id]?.translation_key==='next_alarm' || /_next_alarm$/.test(s.entity_id))?.entity_id;
-      if(alarmId) {
+      if(alarmId && !this._config.hide_alarm) {
         const alarm=h.states[alarmId], timestamp=Date.parse(alarm?.state), future=Number.isFinite(timestamp) && timestamp>Date.now();
         let text='Alarm not reporting',title='The phone has not supplied its next alarm. This does not mean no alarm is set.';
         // The Android app reports next_alarm as unavailable when no alarm is set. If the same
@@ -751,10 +820,14 @@
         } else if(Number.isFinite(timestamp)) {text='Alarm needs refresh';title='The reported alarm time is in the past. Open the phone app to update it.';}
         items.push({entity:alarmId,text,icon:future?'mdi:alarm-check':'mdi:alarm',highlight:future,title});
       }
-      const key=JSON.stringify([h.user?.id,items]);if(key===this._key)return;this._key=key;
+      const key=JSON.stringify([h.user?.id,items,!!this.preview]);if(key===this._key)return;this._key=key;
+      // Nothing to show: take no space, but stay reachable while editing the dashboard.
+      const hide=!items.length && !this.preview;
+      if(this.hidden!==hide) {this.hidden=hide;this.style.display=hide?'none':'';this.dispatchEvent(new CustomEvent('card-visibility-changed',{detail:{value:!hide},bubbles:true,composed:true}));}
       this.shadowRoot.innerHTML=`<style>:host{display:block}.pills{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;padding:2px 0 8px}button{display:inline-flex;align-items:center;gap:7px;border-radius:999px;padding:7px 11px;min-height:36px;border:1px solid var(--divider-color);background:var(--ha-card-background,var(--card-background-color));color:var(--primary-text-color);font:inherit;font-size:12px;cursor:pointer;backdrop-filter:blur(12px)}button:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}ha-icon{--mdc-icon-size:18px}.ready ha-icon{color:var(--primary-color)}</style>`;
       const row=el('div',undefined,'pills');row.setAttribute('aria-label','Your devices and alarm');
       for(const item of items) {const b=el('button',undefined,item.highlight?'ready':'');b.title=item.title;const icon=el('ha-icon');icon.setAttribute('icon',item.icon);b.append(icon,el('span',item.text));b.addEventListener('click',()=>{if(h.states[item.entity]) this.dispatchEvent(new CustomEvent('hass-more-info',{detail:{entityId:item.entity},bubbles:true,composed:true}));});row.append(b);}
+      if(!items.length)row.append(el('span',person?'No devices yet. Sign in to the Home Assistant app on your phone.':'Your login has no person yet. Link one in Settings → People.'));
       this.shadowRoot.append(row);
     }
   }
@@ -768,9 +841,9 @@
   if (!customElements.get('personal-room-card')) customElements.define('personal-room-card',PersonalRoomCard);
   window.customCards=window.customCards || [];
   for (const card of [
-    {type:'personal-shortcuts-card',name:'Personal Shortcuts',description:'Separate suggestions for the signed-in person and room; optional learning.'},
-    {type:'personal-status-pills',name:'Personal Status Pills',description:'Device battery, charging and next alarm for the signed-in person.'},
-    {type:'personal-room-card',name:'Personal Room',description:'Room controls for the signed-in person, with stable tracking and a local room pin.'}
+    {type:'personal-shortcuts-card',name:'Personal Shortcuts',description:'Your shortcuts for this room and time of day.'},
+    {type:'personal-status-pills',name:'Personal Status Pills',description:'Your phone, watch and laptop batteries, and your next alarm.'},
+    {type:'personal-room-card',name:'Personal Room',description:'The room you are in. Away: what is still on at home.'}
   ]) if (!window.customCards.some(c => c.type === card.type)) window.customCards.push(card);
 })();
 
@@ -825,7 +898,7 @@ class PersonalCommuteCard extends HTMLElement {
     const e=pcEscape;
     let body='';
     if(!p?.home_entity || !p?.away_entity || !(pcNumber(p.home_minutes,0)>0) || !(pcNumber(p.away_minutes,0)>0)){
-      body='<div class="empty">No commute set up for you yet.<small>In this card’s settings, choose your member profile, routes and station travel times.</small></div>';
+      body='<div class="empty">No commute yet.<small>Choose your trains in the settings.</small></div>';
     } else {
       let choice=null;
       const storageKey=pcKey(h.user?.id,c.storage_id);
@@ -880,13 +953,14 @@ class PersonalCommuteEditor extends HTMLElement {
     if(!people.some(s=>s.entity_id===this._person))this._person=pcPerson(h) || people[0]?.entity_id;
     const p=c.profiles?.[this._person] || {};
     const entities=Object.values(h.states).filter(s=>s.entity_id.startsWith('sensor.')&&s.attributes.route&&s.attributes.departure_time_planned).map(s=>({value:s.entity_id,label:s.attributes.route.join(' → ')}));
-    const labels={home_entity:'Outbound train route',home_next_entity:'Following outbound departure sensor',home_minutes:'Home → station (minutes)',away_entity:'Homebound train route',away_next_entity:'Following homebound departure sensor',away_minutes:'Work → station (minutes)',buffer_minutes:'Extra platform margin (minutes)',work_zone:'Work zone (optional, for automatic direction)'};
-    this.shadowRoot.innerHTML=`<style>:host{display:block}label{display:block;font-size:14px;margin-bottom:8px}select{width:100%;padding:12px;background:var(--card-background-color);color:var(--primary-text-color);border:1px solid var(--divider-color);border-radius:10px;font:inherit}p{font-size:12px;color:var(--secondary-text-color);line-height:1.5}.preview{margin-top:20px}h4{font-size:14px}</style><label>Member profile<select aria-label="Member profile">${people.map(s=>`<option value="${pcEscape(s.entity_id)}" ${s.entity_id===this._person?'selected':''}>${pcEscape(s.attributes.friendly_name)}</option>`).join('')}</select></label><p>Profiles follow HA users through their linked Person. Each member has their own station travel times. New members appear here automatically; their routes need selecting once.</p><div id="form"></div><div class="preview"><h4>Preview of the member you are editing</h4></div>`;
+    const labels={home_entity:'Train to work',home_next_entity:'The train after that',home_minutes:'Home to station',away_entity:'Train home',away_next_entity:'The train after that',away_minutes:'Work to station',buffer_minutes:'Extra time',work_zone:'Work zone'};
+    this.shadowRoot.innerHTML=`<style>:host{display:block}label{display:block;font-size:14px;margin-bottom:8px}select{width:100%;padding:12px;background:var(--card-background-color);color:var(--primary-text-color);border:1px solid var(--divider-color);border-radius:10px;font:inherit}p{font-size:12px;color:var(--secondary-text-color);line-height:1.5}.preview{margin-top:20px}h4{font-size:14px}</style><label>Person<select aria-label="Person">${people.map(s=>`<option value="${pcEscape(s.entity_id)}" ${s.entity_id===this._person?'selected':''}>${pcEscape(s.attributes.friendly_name)}</option>`).join('')}</select></label><p>${entities.length?'Everyone sees their own trains.':'No trains found. Add a route in the Nederlandse Spoorwegen integration first.'}</p><div id="form"></div><div class="preview"><h4>Preview</h4></div>`;
     this.shadowRoot.querySelector('select').addEventListener('change',e=>{this._person=e.target.value;this.render();});
-    const number={number:{min:1,max:180,step:1,mode:'box'}};
+    if(!entities.length && !p.home_entity && !p.away_entity){this.shadowRoot.querySelector('.preview').remove();this._form={};this._preview=null;return;}
+    const number={number:{min:1,max:180,step:1,mode:'box',unit_of_measurement:'min'}};
     this._form=document.createElement('ha-form');this._form.hass=h;
-    this._form.schema=[{name:'home_entity',selector:{select:{options:entities,custom_value:false}}},{name:'home_next_entity',selector:{entity:{domain:'sensor'}}},{name:'home_minutes',selector:number},{name:'away_entity',selector:{select:{options:entities,custom_value:false}}},{name:'away_next_entity',selector:{entity:{domain:'sensor'}}},{name:'away_minutes',selector:number},{name:'buffer_minutes',selector:{number:{min:0,max:30,step:1,mode:'box'}}},{name:'work_zone',selector:{entity:{domain:'zone'}}}];
-    this._form.computeLabel=s=>labels[s.name] || s.name;
+    this._form.schema=[{name:'home_entity',selector:{select:{options:entities,custom_value:false}}},{name:'home_next_entity',selector:{entity:{domain:'sensor'}}},{name:'home_minutes',selector:number},{name:'away_entity',selector:{select:{options:entities,custom_value:false}}},{name:'away_next_entity',selector:{entity:{domain:'sensor'}}},{name:'away_minutes',selector:number},{name:'buffer_minutes',selector:{number:{min:0,max:30,step:1,mode:'box',unit_of_measurement:'min'}}},{name:'work_zone',selector:{entity:{domain:'zone'}}}];
+    this._form.computeLabel=s=>labels[s.name] || s.name;this._form.computeHelper=s=>({work_zone:'Shows the train home once you are there.',home_next_entity:'Usually filled in for you.'})[s.name];
     this._form.data={...p,buffer_minutes:pcNumber(p.buffer_minutes,5)};
     this._form.addEventListener('value-changed',e=>{
       const value=e.detail.value;const previous=this._config.profiles?.[this._person] || {};const merged={...previous,...value};
@@ -902,7 +976,7 @@ class PersonalCommuteEditor extends HTMLElement {
 }
 if(!customElements.get('personal-commute-card'))customElements.define('personal-commute-card',PersonalCommuteCard);
 if(!customElements.get('personal-commute-card-editor'))customElements.define('personal-commute-card-editor',PersonalCommuteEditor);
-window.customCards=window.customCards || [];if(!window.customCards.some(c=>c.type==='personal-commute-card'))window.customCards.push({type:'personal-commute-card',name:'Personal commute',description:'Your trains, leave-by time and personal station travel time',preview:true});
+window.customCards=window.customCards || [];if(!window.customCards.some(c=>c.type==='personal-commute-card'))window.customCards.push({type:'personal-commute-card',name:'Personal Commute',description:'When to leave for your train (Nederlandse Spoorwegen).'});
 
 /* Personal agenda card: the signed-in person's calendars and to-do list, from one config. */
 (() => {
@@ -920,7 +994,7 @@ window.customCards=window.customCards || [];if(!window.customCards.some(c=>c.typ
   class PersonalAgendaCard extends HTMLElement {
     constructor() { super(); this._key = ''; this._children = []; this._onMedia = () => this._render(); }
     static getConfigElement() { return document.createElement('personal-agenda-card-editor'); }
-    static getStubConfig() { return {type: 'custom:personal-agenda-card', title: 'Upcoming', calendars: [], people: {}}; }
+    static getStubConfig() { return {type: 'custom:personal-agenda-card', title: 'Upcoming'}; }
     setConfig(config) {
       if (!config || typeof config !== 'object') throw new Error('Invalid configuration');
       if (config.people && typeof config.people !== 'object') throw new Error('people must map person entities to {calendars, todo}');
@@ -950,19 +1024,22 @@ window.customCards=window.customCards || [];if(!window.customCards.some(c=>c.typ
       if (!profile && ownList) profile = {};
       if (profile && !profile.todo && ownList) profile = {...profile, todo: ownList};
       // People without a profile see nothing unless show_to_everyone is set (guests, kiosks).
-      if (!profile && !c.show_to_everyone) return [];
+      // Until someone has a profile there is nobody to tell apart, so it shows everything.
+      const plain = !Object.keys(c.people || {}).length;
+      if (!profile && !plain && !c.show_to_everyone) return [];
+      const shared = c.calendars?.length || !plain ? toList(c.calendars) : Object.keys(h.states).filter(id => id.startsWith('calendar.')).map(entity => ({entity}));
       const parts = c.show || ['birthdays', 'calendar', 'todo'];
       const out = [];
       if (parts.includes('birthdays') && (!this._media || this._media.matches) && customElements.get('personal-birthday-card'))
         out.push({type: 'custom:personal-birthday-card', ...(c.birthday_card || {})});
       if (parts.includes('calendar') && (!this._media || this._media.matches)) {
         const seen = new Set(), entities = [];
-        for (const cal of [...toList(c.calendars), ...toList(profile?.calendars)]) if (!seen.has(cal.entity) && h.states[cal.entity]) { seen.add(cal.entity); entities.push(cal); }
+        for (const cal of [...shared, ...toList(profile?.calendars)]) if (!seen.has(cal.entity) && h.states[cal.entity]) { seen.add(cal.entity); entities.push(cal); }
         if (entities.length) {
           const pro = !!customElements.get('calendar-card-pro');
           out.push(pro
             ? {type: 'custom:calendar-card-pro', title: c.title, days_to_show: 30, show_past_events: false, show_empty_days: false, ...(c.calendar_card || {}), entities}
-            : {type: 'calendar', title: c.title, initial_view: 'list', entities: entities.map(e => e.entity)});
+            : {type: 'calendar', title: c.title, initial_view: 'listWeek', entities: entities.map(e => e.entity)});
         }
       }
       if (parts.includes('todo')) {
@@ -977,11 +1054,18 @@ window.customCards=window.customCards || [];if(!window.customCards.some(c=>c.typ
     }
     _render() {
       if (!this._hass || !this._config) return;
-      const cards = this._cards(), key = JSON.stringify(cards);
-      this.style.display = cards.length ? '' : 'none';
+      const cards = this._cards(), key = JSON.stringify([cards, !!this.preview]);
+      this.style.display = cards.length || this.preview ? '' : 'none';
       if (key === this._key) return;
       this._key = key;
-      if (!cards.length) { this._children = []; this.replaceChildren(); return; }
+      if (!cards.length) {
+        this._children = []; this.replaceChildren();
+        if (this.preview) {
+          const card = document.createElement('ha-card'); card.style.cssText = 'display:block;padding:16px;color:var(--secondary-text-color)';
+          card.textContent = 'Personal Agenda: nothing to show for you. Choose a calendar or list in the settings.'; this.append(card);
+        }
+        return;
+      }
       window.loadCardHelpers().then(helpers => {
         if (this._key !== key) return;
         this._children = cards.map(cfg => { const el = helpers.createCardElement(cfg); el.hass = this._hass; return el; });
@@ -1024,36 +1108,12 @@ window.customCards=window.customCards || [];if(!window.customCards.some(c=>c.typ
       root.append(css);
       const add = (tag, text) => { const n = document.createElement(tag); n.textContent = text; root.append(n); return n; };
 
-      add('h3', 'General');
-      root.append(this._form(
-        [
-          {name: 'title', selector: {text: {}}},
-          {name: 'show', selector: {select: {multiple: true, options: [{value: 'birthdays', label: 'Household birthdays'}, {value: 'calendar', label: 'Calendar'}, {value: 'todo', label: 'To-do list'}]}}},
-          {name: 'hide_empty_todo', selector: {boolean: {}}},
-          {name: 'show_to_everyone', selector: {boolean: {}}},
-          {name: 'auto_todo', selector: {boolean: {}}},
-          {name: 'calendar_media', selector: {text: {}}}
-        ],
-        {title: c.title || '', show: c.show || ['birthdays', 'calendar', 'todo'], hide_empty_todo: c.hide_empty_todo !== false, show_to_everyone: !!c.show_to_everyone, auto_todo: c.auto_todo !== false, calendar_media: c.calendar_media || ''},
-        {title: 'Title', show: 'Show', hide_empty_todo: 'Hide a to-do list while it has no open items', show_to_everyone: 'Show shared calendars to people without a profile (guests)', auto_todo: 'Find each person’s “<Name>’s list” automatically', calendar_media: 'Only show birthdays and the calendar on this screen size (CSS media query, optional)'},
-        v => {
-          const n = {...this._config};
-          n.title = v.title || undefined; if (!n.title) delete n.title;
-          const show = (v.show || []).filter(Boolean);
-          if (show.length && show.length < 3) n.show = show; else delete n.show;
-          if (v.hide_empty_todo === false) n.hide_empty_todo = false; else delete n.hide_empty_todo;
-          if (v.show_to_everyone) n.show_to_everyone = true; else delete n.show_to_everyone;
-          if (v.auto_todo === false) n.auto_todo = false; else delete n.auto_todo;
-          if (v.calendar_media) n.calendar_media = v.calendar_media; else delete n.calendar_media;
-          this._emit(n);
-        }));
-
       add('h3', 'Shared');
-      add('p', 'Everyone with a profile sees these.');
+      
       root.append(this._form(
         [{name: 'calendars', selector: {entity: {domain: 'calendar', multiple: true}}}, {name: 'shared_todos', selector: {entity: {domain: 'todo', multiple: true}}}],
         {calendars: toList(c.calendars).map(x => x.entity), shared_todos: toList(c.shared_todos).map(x => x.entity)},
-        {calendars: 'Shared calendars', shared_todos: 'Shared to-do lists (shown while they have items)'},
+        {calendars: 'Shared calendars', shared_todos: 'Shared to-do lists'},
         v => {
           const n = {...this._config};
           const cals = this._merge(v.calendars, this._config.calendars);
@@ -1063,7 +1123,7 @@ window.customCards=window.customCards || [];if(!window.customCards.some(c=>c.typ
         }));
 
       add('h3', 'People');
-      add('p', 'Everyone sees the shared items plus their own.');
+      add('p', 'Only they see these.');
       const persons = Object.values(h.states).filter(st => st.entity_id.startsWith('person.') && st.attributes.user_id)
         .sort((a, b) => (a.attributes.friendly_name || '').localeCompare(b.attributes.friendly_name || ''));
       for (const person of persons) {
@@ -1077,7 +1137,7 @@ window.customCards=window.customCards || [];if(!window.customCards.some(c=>c.typ
         box.append(this._form(
           [{name: 'calendars', selector: {entity: {domain: 'calendar', multiple: true}}}, {name: 'todo', selector: {entity: {domain: 'todo'}}}],
           {calendars: toList(prof.calendars).map(x => x.entity), todo: toList(prof.todo)[0]?.entity || ''},
-          {calendars: 'Own calendars', todo: auto ? 'To-do list (leave empty to use the one found automatically)' : 'To-do list'},
+          {calendars: 'Own calendars', todo: auto ? 'To-do list (found by itself)' : 'To-do list'},
           v => {
             const n = {...this._config}, people = {...(n.people || {})};
             const p = {...(people[id] || {})};
@@ -1090,7 +1150,30 @@ window.customCards=window.customCards || [];if(!window.customCards.some(c=>c.typ
           }));
         root.append(box);
       }
-      add('p', 'More options are set in YAML; see the README.');
+
+      add('h3', 'General');
+      root.append(this._form(
+        [
+          {name: 'title', selector: {text: {}}},
+          {name: 'show', selector: {select: {multiple: true, options: [{value: 'birthdays', label: 'Household birthdays'}, {value: 'calendar', label: 'Calendar'}, {value: 'todo', label: 'To-do list'}]}}},
+          {name: 'hide_empty_todo', selector: {boolean: {}}},
+          {name: 'show_to_everyone', selector: {boolean: {}}},
+          {name: 'auto_todo', selector: {boolean: {}}},
+          {name: 'calendar_media', selector: {text: {}}}
+        ],
+        {title: c.title || '', show: c.show || ['birthdays', 'calendar', 'todo'], hide_empty_todo: c.hide_empty_todo !== false, show_to_everyone: !!c.show_to_everyone, auto_todo: c.auto_todo !== false, calendar_media: c.calendar_media || ''},
+        {title: 'Title', show: 'Show', hide_empty_todo: 'Hide empty to-do lists', show_to_everyone: 'Show shared items to guests too', auto_todo: 'Find “<Name>’s list” by itself', calendar_media: 'Calendar only on this screen size (CSS)'},
+        v => {
+          const n = {...this._config};
+          n.title = v.title || undefined; if (!n.title) delete n.title;
+          const show = (v.show || []).filter(Boolean);
+          if (show.length && show.length < 3) n.show = show; else delete n.show;
+          if (v.hide_empty_todo === false) n.hide_empty_todo = false; else delete n.hide_empty_todo;
+          if (v.show_to_everyone) n.show_to_everyone = true; else delete n.show_to_everyone;
+          if (v.auto_todo === false) n.auto_todo = false; else delete n.auto_todo;
+          if (v.calendar_media) n.calendar_media = v.calendar_media; else delete n.calendar_media;
+          this._emit(n);
+        }));
       this.shadowRoot.replaceChildren(root);
     }
   }
@@ -1242,5 +1325,117 @@ window.customCards=window.customCards || [];if(!window.customCards.some(c=>c.typ
   window.customCards = window.customCards || [];
   if (!window.customCards.some(c => c.type === 'personal-birthday-card'))
     window.customCards.push({type: 'personal-birthday-card', name: 'Personal Birthdays', description: 'Upcoming birthdays of the people you live with, in their own pronouns.'});
+})();
+
+/* Personal For You card: only what needs your attention. Nothing to do: no card. */
+(() => {
+  const {el, signedIn, ownBatteries} = window.personalCards;
+  const DANGER = {smoke: 'Smoke', gas: 'Gas', carbon_monoxide: 'Carbon monoxide', moisture: 'Water leak', safety: 'Unsafe'};
+  const ICONS = {smoke: 'mdi:smoke-detector-variant-alert', gas: 'mdi:gas-cylinder', carbon_monoxide: 'mdi:molecule-co', moisture: 'mdi:water-alert', safety: 'mdi:alert'};
+  const OPENINGS = {window: 'mdi:window-open-variant', door: 'mdi:door-open', garage_door: 'mdi:garage-open', opening: 'mdi:door-open'};
+  const KEY = `personal-for-you:v1:${location.origin}`;
+
+  /** What to show, most urgent first. `home` is who else is there, so nobody is told to lock up around someone. */
+  function forYou(h, config = {}) {
+    const person = signedIn(h), skip = new Set(config.hide || []), items = [];
+    const low = Number(config.low_battery) || 20;
+    const areaOf = id => h.entities?.[id]?.area_id || h.devices?.[h.entities?.[id]?.device_id]?.area_id;
+    const name = s => s.attributes.friendly_name || s.entity_id;
+    const states = Object.values(h.states).filter(s => !skip.has(s.entity_id) && !h.entities?.[s.entity_id]?.hidden);
+    const add = (s, level, icon, title, detail) => items.push({entity: s.entity_id, level, icon, title, detail, since: s.last_changed});
+
+    for (const s of states) {
+      const kind = s.attributes.device_class;
+      if (s.entity_id.startsWith('binary_sensor.') && s.state === 'on' && DANGER[kind]) add(s, 0, ICONS[kind], DANGER[kind], name(s));
+      if (s.entity_id.startsWith('alarm_control_panel.') && s.state === 'triggered') add(s, 0, 'mdi:alarm-light', 'Alarm', name(s));
+    }
+    const residents = states.filter(s => s.entity_id.startsWith('person.') && s.attributes.user_id);
+    const empty = residents.length > 0 && residents.every(s => !['home', 'unknown', 'unavailable'].includes(s.state));
+    const open = states.filter(s => s.entity_id.startsWith('binary_sensor.') && s.state === 'on' && OPENINGS[s.attributes.device_class]);
+    if (empty) {
+      for (const s of states) if (s.entity_id.startsWith('lock.') && ['unlocked', 'open'].includes(s.state)) add(s, 1, 'mdi:lock-open-alert', `${name(s)} is unlocked`, 'Nobody is home');
+      for (const s of open) add(s, 1, OPENINGS[s.attributes.device_class], `${name(s)} is open`, 'Nobody is home');
+      for (const s of states) if (s.entity_id.startsWith('cover.') && s.attributes.device_class === 'garage' && s.state === 'open') add(s, 1, 'mdi:garage-open', `${name(s)} is open`, 'Nobody is home');
+    } else {
+      const heating = states.filter(s => s.entity_id.startsWith('climate.') && (s.attributes.hvac_action ? s.attributes.hvac_action === 'heating' : s.state === 'heat'));
+      for (const s of open) {
+        const room = areaOf(s.entity_id), heater = room && s.attributes.device_class === 'window' && heating.find(x => areaOf(x.entity_id) === room);
+        if (heater) add(s, 1, OPENINGS.window, `${name(s)} is open`, `${name(heater)} is on`);
+      }
+    }
+    const mine = ownBatteries(h), mineIds = new Set(ownBatteries(h, true));
+    for (const d of mine) {
+      const s = h.states[d.entity], value = Number(s?.state);
+      if (!skip.has(d.entity) && Number.isFinite(value) && value <= low && !d.charging) add(s, 2, 'mdi:battery-alert-variant-outline', `${d.label} ${Math.round(value)}%`, 'Charge it');
+    }
+    // Batteries around the house; phones and laptops belong to their owner.
+    const devices = states.filter(s => s.attributes.device_class === 'battery' && !mineIds.has(s.entity_id) && h.entities?.[s.entity_id]?.platform !== 'mobile_app' &&
+      (s.entity_id.startsWith('binary_sensor.') ? s.state === 'on' : s.entity_id.startsWith('sensor.') && s.state.trim() !== '' && Number(s.state) <= Math.min(low, 10)));
+    const names = devices.map(s => h.devices?.[h.entities?.[s.entity_id]?.device_id]?.name_by_user || h.devices?.[h.entities?.[s.entity_id]?.device_id]?.name || name(s).replace(/ battery( level)?$/i, ''));
+    if (devices.length) items.push({entity: devices[0].entity_id, level: 3, icon: 'mdi:battery-alert', title: devices.length === 1 ? 'Replace a battery' : `Replace ${devices.length} batteries`, detail: [...new Set(names)].slice(0, 3).join(', ') + (devices.length > 3 ? '…' : ''), since: devices.map(s => s.entity_id).sort().join()});
+    return items.sort((a, b) => a.level - b.level);
+  }
+
+  class PersonalForYouCard extends HTMLElement {
+    constructor() { super(); this.attachShadow({mode: 'open'}); }
+    static getStubConfig() { return {}; }
+    static getConfigForm() {
+      return {
+        schema: [
+          {name: 'low_battery', default: 20, selector: {number: {min: 5, max: 50, step: 5, mode: 'box', unit_of_measurement: '%'}}},
+          {name: 'hide', selector: {entity: {multiple: true}}}
+        ],
+        computeLabel: field => ({low_battery: 'Your battery is low at', hide: 'Never show'})[field.name],
+        computeHelper: field => field.name === 'low_battery' ? 'Empty: 20%.' : undefined
+      };
+    }
+    setConfig(config) { this._config = config || {}; this._key = ''; this._render(); }
+    set hass(hass) { this._hass = hass; this._render(); }
+    connectedCallback() { this._render(); }
+    getCardSize() { return 2; }
+    getGridOptions() { return {columns: 12, rows: 'auto', min_columns: 6}; }
+    // Dismissed until it happens again. Danger can't be dismissed.
+    _dismissed() { try { return JSON.parse(localStorage.getItem(`${KEY}:${this._hass.user?.id}`)) || {}; } catch { return {}; } }
+    _dismiss(item) {
+      const all = this._dismissed(); all[item.entity] = item.since;
+      try { localStorage.setItem(`${KEY}:${this._hass.user?.id}`, JSON.stringify(Object.fromEntries(Object.entries(all).slice(-50)))); } catch {}
+      this._gone = {...this._gone, [item.entity]: item.since}; this._render();
+    }
+    _render() {
+      if (!this._hass || !this._config || !this.isConnected) return;
+      const gone = {...this._dismissed(), ...this._gone};
+      const items = forYou(this._hass, this._config).filter(i => i.level === 0 || gone[i.entity] !== i.since);
+      const key = JSON.stringify([items, !!this.preview]);
+      if (key === this._key) return;
+      this._key = key;
+      const hide = !items.length && !this.preview;
+      if (this.hidden !== hide) {
+        this.hidden = hide; this.style.display = hide ? 'none' : '';
+        this.dispatchEvent(new CustomEvent('card-visibility-changed', {detail: {value: !hide}, bubbles: true, composed: true}));
+      }
+      this.shadowRoot.innerHTML = `<style>:host{display:block}ha-card{padding:8px;display:grid;gap:4px}.item{display:flex;align-items:center;border-radius:12px}.item.danger{background:color-mix(in srgb,var(--error-color) 14%,transparent)}button{font:inherit;color:inherit;background:none;border:0;border-radius:12px;cursor:pointer}button:focus-visible{outline:2px solid var(--primary-color)}.open{flex:1;min-width:0;display:flex;align-items:center;gap:12px;text-align:left;padding:8px}.open:hover{background:color-mix(in srgb,var(--primary-text-color) 5%,transparent)}.icon{flex:none;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;color:var(--warning-color);background:color-mix(in srgb,var(--warning-color) 16%,transparent)}.danger .icon{color:#fff;background:var(--error-color)}.text{min-width:0}.title{font-size:14px;font-weight:500}.detail{font-size:12px;color:var(--secondary-text-color)}.title,.detail{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.5}.close{width:44px;height:44px;color:var(--secondary-text-color);--mdc-icon-size:18px}.empty{padding:8px;font-size:14px;color:var(--secondary-text-color)}</style>`;
+      const card = el('ha-card');
+      if (!items.length) card.append(el('div', 'For You: nothing needs you now. This card is hidden until something does.', 'empty'));
+      for (const item of items) {
+        const row = el('div', undefined, 'item' + (item.level === 0 ? ' danger' : '')), open = el('button', undefined, 'open'), badge = el('span', undefined, 'icon'), icon = el('ha-icon'), text = el('span', undefined, 'text');
+        icon.setAttribute('icon', item.icon); badge.append(icon);
+        text.append(el('div', item.title, 'title'), el('div', item.detail, 'detail'));
+        open.append(badge, text); open.type = 'button';
+        open.addEventListener('click', () => this.dispatchEvent(new CustomEvent('hass-more-info', {detail: {entityId: item.entity}, bubbles: true, composed: true})));
+        row.append(open);
+        if (item.level > 0) {
+          const close = el('button', undefined, 'close'), x = el('ha-icon'); x.setAttribute('icon', 'mdi:close'); close.append(x);
+          close.type = 'button'; close.title = 'Dismiss'; close.setAttribute('aria-label', `Dismiss ${item.title}`);
+          close.addEventListener('click', () => this._dismiss(item)); row.append(close);
+        }
+        card.append(row);
+      }
+      this.shadowRoot.append(card);
+    }
+  }
+  if (!customElements.get('personal-for-you-card')) customElements.define('personal-for-you-card', PersonalForYouCard);
+  window.customCards = window.customCards || [];
+  if (!window.customCards.some(c => c.type === 'personal-for-you-card'))
+    window.customCards.push({type: 'personal-for-you-card', name: 'Personal For You', description: 'Only what needs your attention: a low battery, a window left open, a leak.'});
 })();
 
