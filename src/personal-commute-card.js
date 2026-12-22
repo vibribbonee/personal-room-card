@@ -49,7 +49,7 @@ class PersonalCommuteCard extends HTMLElement {
     const e=pcEscape;
     let body='';
     if(!p?.home_entity || !p?.away_entity || !(pcNumber(p.home_minutes,0)>0) || !(pcNumber(p.away_minutes,0)>0)){
-      body='<div class="empty">No commute yet.<small>Choose your trains in the settings.</small></div>';
+      body='<div class="empty"><small>Pick your trains in the card settings.</small></div>';
     } else {
       let choice=null;
       const storageKey=pcKey(h.user?.id,c.storage_id);

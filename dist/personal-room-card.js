@@ -1,6 +1,6 @@
 /* Personal Room. Self-contained HA custom cards; no network dependencies. */
 (() => {
-  const CARD_VERSION = '1.2.1';
+  const CARD_VERSION = '1.2.2';
   if (!window.__personalRoomCardLogged) {
     window.__personalRoomCardLogged = true;
     console.info(`%c PERSONAL-ROOM-CARD %c ${CARD_VERSION} `, 'color:#fff;background:#3b82f6;font-weight:700', 'color:#3b82f6;background:#fff');
@@ -662,15 +662,22 @@
         },{temperature:'Empty: found by itself.'});
     }
     _tips(area) {
-      const unit=this._hass.config?.unit_system?.temperature || '°C', base=comfortDefaults(unit), saved=this._config.temperature_suggestions?.[area] || {};
+      const unit=this._hass.config?.unit_system?.temperature || '°C', base=comfortDefaults(unit);
       const number={number:{min:unit==='°F'?40:5,max:unit==='°F'?95:35,step:unit==='°F'?1:0.5,mode:'box',unit_of_measurement:unit}};
-      return this._form(
-        [{name:'enabled',selector:{boolean:{}}},{name:'cold_below',selector:number},{name:'target_temperature',selector:number},{name:'warm_above',selector:number},
-          {name:'heater_entity',selector:{entity:{domain:'climate'}}},{name:'fan_entity',selector:{entity:{domain:'fan'}}},{name:'temperature_entity',selector:{entity:{domain:'sensor',device_class:'temperature'}}},{name:'window_entity',selector:{entity:{domain:'binary_sensor'}}},{name:'allow_home_fallback',selector:{boolean:{}}}],
-        {enabled:false,allow_home_fallback:false,...base,...saved},
-        {enabled:'Offer heating or a fan when needed',cold_below:'Offer heating below',target_temperature:'Heat to',warm_above:'Offer the fan above',heater_entity:'Heater',fan_entity:'Fan',temperature_entity:'Temperature sensor',window_entity:'Window sensor',allow_home_fallback:'Also when this is the default room'},
-        v=>this._save({temperature_suggestions:{...this._config.temperature_suggestions,[area]:v}}),
-        {enabled:'Nothing runs by itself.',heater_entity:'Empty: the one in this room.'});
+      const rest=[{name:'cold_below',selector:number},{name:'target_temperature',selector:number},{name:'warm_above',selector:number},
+        {name:'heater_entity',selector:{entity:{domain:'climate'}}},{name:'fan_entity',selector:{entity:{domain:'fan'}}},{name:'temperature_entity',selector:{entity:{domain:'sensor',device_class:'temperature'}}},{name:'window_entity',selector:{entity:{domain:'binary_sensor'}}},{name:'allow_home_fallback',selector:{boolean:{}}}];
+      // Only the switch until it is on: the rest means nothing while it is off.
+      const box=el('div');
+      const draw=()=>{
+        const saved=this._config.temperature_suggestions?.[area] || {}, on=!!saved.enabled;
+        box.replaceChildren(this._form(
+          [{name:'enabled',selector:{boolean:{}}},...(on?rest:[])],
+          {enabled:false,allow_home_fallback:false,...base,...saved},
+          {enabled:'Offer heating or a fan when needed',cold_below:'Offer heating below',target_temperature:'Heat to',warm_above:'Offer the fan above',heater_entity:'Heater',fan_entity:'Fan',temperature_entity:'Temperature sensor',window_entity:'Window sensor',allow_home_fallback:'Also when this is the default room'},
+          v=>{this._save({temperature_suggestions:{...this._config.temperature_suggestions,[area]:v}});if(!!v.enabled!==on)draw();},
+          {enabled:'Nothing runs by itself.',heater_entity:'Empty: the one in this room.'}));
+      };
+      draw();return box;
     }
     async _mountCards(host,area) {
       const fallback=area==='__fallback__';
@@ -815,8 +822,11 @@
         if(alarm?.state==='unavailable' && phoneOnline) {text='No alarm set';title='Your phone is online and has no upcoming alarm.';}
         if(future) {
           const locale=h.locale?.language || h.language || 'en-GB', zone=h.config?.time_zone;
-          const fmt=new Intl.DateTimeFormat(locale,{timeZone:zone,weekday:'short',hour:'2-digit',minute:'2-digit'});
-          text=`Alarm ${fmt.format(new Date(timestamp))}`;title=`Next alarm: ${fmt.format(new Date(timestamp))}`;
+          // Within the next day the time says enough; the weekday only when it's further off.
+          const soon=timestamp-Date.now()<20*3600000;
+          const fmt=new Intl.DateTimeFormat(locale,{timeZone:zone,weekday:'short',hour:'numeric',minute:'2-digit'});
+          const short=soon?new Intl.DateTimeFormat(locale,{timeZone:zone,hour:'numeric',minute:'2-digit'}):fmt;
+          text=`Alarm ${short.format(new Date(timestamp))}`;title=`Next alarm: ${fmt.format(new Date(timestamp))}`;
         } else if(Number.isFinite(timestamp)) {text='Alarm needs refresh';title='This alarm time has passed. Open the phone app to refresh.';}
         items.push({entity:alarmId,text,icon:future?'mdi:alarm-check':'mdi:alarm',highlight:future,title});
       }
@@ -898,7 +908,7 @@ class PersonalCommuteCard extends HTMLElement {
     const e=pcEscape;
     let body='';
     if(!p?.home_entity || !p?.away_entity || !(pcNumber(p.home_minutes,0)>0) || !(pcNumber(p.away_minutes,0)>0)){
-      body='<div class="empty">No commute yet.<small>Choose your trains in the settings.</small></div>';
+      body='<div class="empty"><small>Pick your trains in the card settings.</small></div>';
     } else {
       let choice=null;
       const storageKey=pcKey(h.user?.id,c.storage_id);
