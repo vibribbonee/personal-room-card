@@ -1,6 +1,6 @@
 /* Personal Room. Self-contained HA custom cards; no network dependencies. */
 (() => {
-  const CARD_VERSION = '1.2.0';
+  const CARD_VERSION = '1.2.1';
   if (!window.__personalRoomCardLogged) {
     window.__personalRoomCardLogged = true;
     console.info(`%c PERSONAL-ROOM-CARD %c ${CARD_VERSION} `, 'color:#fff;background:#3b82f6;font-weight:700', 'color:#3b82f6;background:#fff');
@@ -184,7 +184,7 @@
     _roomLinks() {
       const h=this._hass, running=new Set(this._stillOn());
       const areaOf=id=>{const e=h.entities?.[id];return e?.area_id || h.devices?.[e?.device_id]?.area_id;};
-      const chips=this._rooms().filter(a=>this._areaEntities(a.area_id).length).map(a=>({label:a.name,count:[...running].filter(id=>areaOf(id)===a.area_id).length,icon:a.icon || 'mdi:door-open',path:this._roomPath(a.area_id)}));
+      const chips=this._rooms().filter(a=>this._areaEntities(a.area_id).length).map(a=>({label:a.name,count:[...running].filter(id=>areaOf(id)===a.area_id).length,icon:a.icon || 'mdi:door-open',path:this._roomPath(a.area_id)})).sort((a,b)=>(b.count>0)-(a.count>0));
       return chips.length?[{type:'heading',heading:'Rooms',heading_style:'subtitle'},{chips}]:[];
     }
     // Lights, fans, media and climate that are still running, for the away view.
@@ -318,12 +318,12 @@
       if (this._busy) return;
       const hour = this._clock();
       if (!this._shortcutRelevant(c, hour >= 20 || hour < 5)) {
-        this._message.textContent = 'Conditions changed. Choose from the current suggestions.';
+        this._message.textContent = 'That no longer fits. Pick again.';
         this._suggestKey = '';
         this._render();
         return;
       }
-      if(c.contextual){const fresh=this._comfortSuggestions(room,false).find(x=>x.id===c.id);if(!fresh){this._message.textContent='Room conditions changed. Check the room controls.';return;}c=fresh;}
+      if(c.contextual){const fresh=this._comfortSuggestions(room,false).find(x=>x.id===c.id);if(!fresh){this._message.textContent='The room changed. Check the controls.';return;}c=fresh;}
       if (c.confirm && !window.confirm(c.confirm)) return;
       this._busy = true; this._stability.touch(Date.now());
       try {
@@ -392,7 +392,7 @@
         :host{display:block;color:var(--primary-text-color);container-type:inline-size}ha-card{padding:16px;overflow:hidden;background:var(--ha-card-background,var(--card-background-color));border-radius:var(--ha-card-border-radius,20px)}
         .title{margin:0;font-size:clamp(18px,5.5cqi,22px);font-weight:500;line-height:1.2;min-width:0}.sub{color:var(--secondary-text-color);font-size:13px;line-height:1.5;margin:6px 0 12px}
         .picker{display:flex;align-items:center;gap:8px;margin-bottom:14px}.picker label{flex:1;min-width:0}select,button{font:inherit;color:var(--primary-text-color);background:var(--secondary-background-color);border:1px solid var(--divider-color);border-radius:14px;min-height:44px}select{width:100%;padding:10px;cursor:pointer}button{cursor:pointer;padding:10px 12px;text-align:left}button:hover{background:var(--ha-color-fill-neutral-normal-resting,var(--secondary-background-color));border-color:var(--primary-color)}button:focus-visible,select:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}button:disabled{opacity:.45;cursor:wait}.auto{white-space:nowrap}.auto[aria-pressed=true]{color:var(--primary-color);border-color:var(--primary-color)}
-        .status{font-size:12px;line-height:1.4;color:var(--secondary-text-color);margin:0 0 12px}.controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.controls>*{grid-column:1/-1}.controls>.half{grid-column:auto}@container (max-width:320px){.controls>.half{grid-column:1/-1}}.controls ha-card,.controls>*{--ha-card-border-color:transparent;--ha-card-background:color-mix(in srgb,var(--primary-text-color) 5%,transparent)}.chips{display:flex!important;flex-wrap:wrap;gap:8px}.chips button{background:color-mix(in srgb,var(--primary-text-color) 5%,transparent);display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 14px;border-radius:20px;border-color:transparent;font-size:14px}.chips ha-icon{--mdc-icon-size:18px;color:var(--secondary-text-color)}.chips b{font-size:12px;font-weight:500;min-width:20px;line-height:20px;text-align:center;border-radius:10px;background:var(--state-light-active-color,var(--amber-color,#ffc107));color:#000}.empty{padding:24px 4px;line-height:1.6;color:var(--secondary-text-color)}.controls>*{display:block}.short-title{font-size:16px;font-weight:600;margin:20px 0 6px}.caption{font-size:12px;line-height:1.5;color:var(--secondary-text-color);margin:0 0 10px}.suggestions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;min-height:84px}.suggestions button{font-size:12px;line-height:1.35;padding:10px 8px;display:flex;flex-direction:column;gap:7px;align-items:flex-start}.suggestions ha-icon,.suggestions ha-state-icon{color:var(--primary-color);--mdc-icon-size:22px}.room-link{margin-top:14px;width:100%;text-align:center;background:transparent}.message:empty{display:none}.message{min-height:16px;font-size:12px;margin-top:8px;color:var(--secondary-text-color)}
+        .status{font-size:12px;line-height:1.4;color:var(--secondary-text-color);margin:0 0 12px}.controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.controls>*{grid-column:1/-1}.controls>.half{grid-column:auto}@container (max-width:320px){.controls>.half{grid-column:1/-1}}.controls ha-card,.controls>*{--ha-card-border-color:transparent;--ha-card-background:color-mix(in srgb,var(--primary-text-color) 5%,transparent)}.chips{display:grid!important;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}.chips button{background:color-mix(in srgb,var(--primary-text-color) 5%,transparent);display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 14px;border-radius:20px;border-color:transparent;font-size:14px;min-width:0}.chips span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}.chips ha-icon{--mdc-icon-size:18px;color:var(--secondary-text-color)}.chips b{font-size:12px;font-weight:500;min-width:20px;line-height:20px;text-align:center;border-radius:10px;background:var(--state-light-active-color,var(--amber-color,#ffc107));color:#000}.empty{padding:24px 4px;line-height:1.6;color:var(--secondary-text-color)}.controls>*{display:block}.short-title{font-size:16px;font-weight:600;margin:20px 0 6px}.caption{font-size:12px;line-height:1.5;color:var(--secondary-text-color);margin:0 0 10px}.caption:empty{display:none}.short-title{margin-bottom:10px}.short-title:has(+.caption:not(:empty)){margin-bottom:6px}.suggestions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;min-height:84px}.suggestions button{font-size:12px;line-height:1.35;padding:10px 8px;display:flex;flex-direction:column;gap:7px;align-items:flex-start}.suggestions ha-icon,.suggestions ha-state-icon{color:var(--primary-color);--mdc-icon-size:22px}.room-link{margin-top:14px;width:100%;text-align:center;background:transparent}.message:empty{display:none}.message{min-height:16px;font-size:12px;margin-top:8px;color:var(--secondary-text-color)}
       .room-heading{display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:12px;row-gap:2px;align-items:center;margin-bottom:16px}.room-icon{grid-column:1;grid-row:1/3;width:44px;height:44px;border-radius:14px;display:grid;place-items:center;color:var(--primary-color);background:color-mix(in srgb,var(--primary-color) 14%,transparent)}.room-heading .title{grid-column:2;grid-row:1}.room-heading .sub{grid-column:2;grid-row:2;margin:0}.room-comfort{grid-column:3;grid-row:1}.room-carbon{grid-column:3;grid-row:2}.room-comfort .reading,.room-carbon .reading{min-height:20px}.room-readings{display:flex;align-items:center;justify-content:flex-end;gap:6px;margin-left:auto;max-width:100%;color:var(--secondary-text-color);font-size:12px;font-variant-numeric:tabular-nums}.room-readings[hidden]{display:none}.room-readings .reading{display:inline-flex;align-items:center;gap:3px;font:inherit;color:inherit;background:transparent;border:0;border-radius:0;min-height:22px;padding:0;white-space:nowrap}.room-readings ha-icon{--mdc-icon-size:14px;width:14px;height:14px}.room-readings .reading.reading-warning,.room-readings .reading.reading-warning:hover{color:var(--warning-color,#ff9800);font-weight:650}.room-readings .reading.reading-high,.room-readings .reading.reading-high:hover{color:var(--error-color,#db4437);font-weight:650}.room-readings .reading:hover{color:var(--primary-text-color);text-decoration:underline}.room-readings .reading:focus-visible{outline:2px solid var(--primary-color);outline-offset:3px}.reading-separator{opacity:.55}
       </style><ha-card><div class="room-heading"><div class="room-icon"><ha-icon></ha-icon></div><h2 class="title"></h2><div class="room-readings room-comfort" role="group" aria-label="Room temperature and humidity" hidden></div><div class="sub"></div><div class="room-readings room-carbon" role="group" aria-label="Room CO₂ and windows" hidden></div></div><div class="picker"><label><select aria-label="Room selection"></select></label><button class="auto" aria-pressed="true">Auto</button></div><div class="status" role="status" aria-live="polite"></div><div class="controls"></div><div class="short-title">Useful now</div><p class="caption"></p><div class="suggestions"></div><button class="room-link">Browse rooms</button><div class="message" role="status"></div></ha-card>`;
       const q = s => this.shadowRoot.querySelector(s);
@@ -416,7 +416,7 @@
       this.shadowRoot.querySelector('.picker').style.display=!shortcutsOnly && picker?'flex':'none';
       this.shadowRoot.querySelector('.room-link').style.display=!shortcutsOnly && this._config.show_room_navigation?'block':'none';
       for(const selector of ['.short-title','.caption','.suggestions']) this.shadowRoot.querySelector(selector).style.display=this._config.show_suggestions===false || this._hasSuggestions===false?'none':'';
-      this.shadowRoot.querySelector('.caption').textContent=this._config.learn_shortcuts===false?'Suggested for this time of day.':'Based on what you use around this time.';
+      this.shadowRoot.querySelector('.caption').textContent='';
       const rooms=this._rooms();
       if (this._manual && !h.areas?.[this._manual] && rooms.length) this._saveRoom(null);
       const manual=this._config.fixed_area || (picker?this._manual:null);
@@ -427,7 +427,7 @@
       if(raw && raw!==this._stability.room && track.stableFor>=this._stability.dwell && this._stability.since>now-this._stability.dwell) {this._stability.candidate=raw;this._stability.since=now-this._stability.dwell;}
       const detected=this._stability.update(raw,now,manual,h.connected !== false);
       const resolved=this._resolveRoom(person,detected,manual), room=resolved.room, usingFallback=resolved.fallback, name=h.areas?.[room]?.name;
-      this.shadowRoot.querySelector('.caption').textContent=(shortcutsOnly && name?name+' · ':'')+(usingFallback?'Default room shortcuts':this._config.temperature_suggestions?.[room]?.enabled?'Based on the room and the time of day.':this._config.learn_shortcuts===false?'Suggested for this time of day.':'Based on what you use around this time.');
+      this.shadowRoot.querySelector('.caption').textContent=[shortcutsOnly && name,usingFallback && 'Default shortcuts'].filter(Boolean).join(' · ');
       this._currentRoom=room;
       this._pin.disabled=!room; this._pin.textContent=this._manual?'Pinned':'Pin';this._pin.setAttribute('aria-pressed',String(!!this._manual));
       const displayName=person?.attributes.friendly_name || h.user?.name || 'Home';
@@ -455,9 +455,9 @@
       else if(usingFallback) status=resolved.away?'':'';
       else if (this._config.fixed_area) status='';
       else if (manual) status = 'Pinned. Tap Auto to follow you again.';
-      else if (track.ambiguous) status = 'Your devices are in different rooms. Keeping the last one for now.';
+      else if (track.ambiguous) status = 'Devices in different rooms. Keeping the last one.';
       else if (raw && raw !== room) status = `Checking ${h.areas[raw].name}…`;
-      else if (room && !raw) status = 'Lost your signal. Keeping the last room for now.';
+      else if (room && !raw) status = 'Signal lost. Keeping the last room.';
       else if (room) status = `Automatic${this._config.stabilize_room===false?'':` · waits ${this._stability.dwell/1000}s before switching`}${this._config.pause_on_interaction===false?'':' · pauses while you use controls'}`;
       else if (!person) status = 'Your login has no person yet. Link one in Settings → People.';
       else if (!track.sensors.length) status = 'Choose your room. To follow you by itself, this card needs Bermuda.';
@@ -802,12 +802,12 @@
         const s=h.states[spec.entity], charge=h.states[spec.state_entity]?.state?.toLowerCase().replaceAll(' ','_');
         const full=charge==='full' || charge==='charged', charging=charge==='charging';
         const text=stateOK(s) ? `${spec.label} ${s.state}%${full?' · charged':charging?' · charging':''}` : `${spec.label} unavailable`;
-        return {entity:spec.entity,text,icon:charging?'mdi:battery-charging':spec.icon || 'mdi:battery',highlight:full || charging,title:stateOK(s) ? `${spec.label}: ${s.state}%. ${full?'Fully charged':charging?'Charging':charge==='not_charging'?'Not charging':charge==='discharging'?'On battery':'Charging status unavailable'}. Tap for details.` : 'This device is not reporting its battery.'};
+        return {entity:spec.entity,text,icon:charging?'mdi:battery-charging':spec.icon || 'mdi:battery',highlight:full || charging,title:stateOK(s) ? `${spec.label}: ${s.state}%. ${full?'Fully charged':charging?'Charging':charge==='not_charging'?'Not charging':charge==='discharging'?'On battery':'Charging status unknown'}` : 'This device is not reporting its battery.'};
       });
       const alarmId=profile.alarm_entity || own.find(s=>h.entities?.[s.entity_id]?.translation_key==='next_alarm' || /_next_alarm$/.test(s.entity_id))?.entity_id;
       if(alarmId && !this._config.hide_alarm) {
         const alarm=h.states[alarmId], timestamp=Date.parse(alarm?.state), future=Number.isFinite(timestamp) && timestamp>Date.now();
-        let text='Alarm not reporting',title='The phone has not supplied its next alarm. This does not mean no alarm is set.';
+        let text='Alarm not reporting',title='The phone has not reported its next alarm.';
         // The Android app reports next_alarm as unavailable when no alarm is set. If the same
         // phone reported anything else in the last 2 hours, it is online: read that as "no alarm".
         const alarmDevice=h.entities?.[alarmId]?.device_id;
@@ -817,14 +817,14 @@
           const locale=h.locale?.language || h.language || 'en-GB', zone=h.config?.time_zone;
           const fmt=new Intl.DateTimeFormat(locale,{timeZone:zone,weekday:'short',hour:'2-digit',minute:'2-digit'});
           text=`Alarm ${fmt.format(new Date(timestamp))}`;title=`Next alarm: ${fmt.format(new Date(timestamp))}`;
-        } else if(Number.isFinite(timestamp)) {text='Alarm needs refresh';title='The reported alarm time is in the past. Open the phone app to update it.';}
+        } else if(Number.isFinite(timestamp)) {text='Alarm needs refresh';title='This alarm time has passed. Open the phone app to refresh.';}
         items.push({entity:alarmId,text,icon:future?'mdi:alarm-check':'mdi:alarm',highlight:future,title});
       }
       const key=JSON.stringify([h.user?.id,items,!!this.preview]);if(key===this._key)return;this._key=key;
       // Nothing to show: take no space, but stay reachable while editing the dashboard.
       const hide=!items.length && !this.preview;
       if(this.hidden!==hide) {this.hidden=hide;this.style.display=hide?'none':'';this.dispatchEvent(new CustomEvent('card-visibility-changed',{detail:{value:!hide},bubbles:true,composed:true}));}
-      this.shadowRoot.innerHTML=`<style>:host{display:block}.pills{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;padding:2px 0 8px}button{display:inline-flex;align-items:center;gap:7px;border-radius:999px;padding:7px 11px;min-height:36px;border:1px solid var(--divider-color);background:var(--ha-card-background,var(--card-background-color));color:var(--primary-text-color);font:inherit;font-size:12px;cursor:pointer;backdrop-filter:blur(12px)}button:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}ha-icon{--mdc-icon-size:18px}.ready ha-icon{color:var(--primary-color)}</style>`;
+      this.shadowRoot.innerHTML=`<style>:host{display:block}.pills{display:flex;gap:8px;justify-content:safe center;overflow-x:auto;scrollbar-width:none;padding:2px 0 8px}.pills::-webkit-scrollbar{display:none}button{flex:none;white-space:nowrap;display:inline-flex;align-items:center;gap:7px;border-radius:999px;padding:7px 11px;min-height:36px;border:1px solid var(--divider-color);background:var(--ha-card-background,var(--card-background-color));color:var(--primary-text-color);font:inherit;font-size:12px;cursor:pointer;backdrop-filter:blur(12px)}button:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}ha-icon{--mdc-icon-size:18px}.ready ha-icon{color:var(--primary-color)}</style>`;
       const row=el('div',undefined,'pills');row.setAttribute('aria-label','Your devices and alarm');
       for(const item of items) {const b=el('button',undefined,item.highlight?'ready':'');b.title=item.title;const icon=el('ha-icon');icon.setAttribute('icon',item.icon);b.append(icon,el('span',item.text));b.addEventListener('click',()=>{if(h.states[item.entity]) this.dispatchEvent(new CustomEvent('hass-more-info',{detail:{entityId:item.entity},bubbles:true,composed:true}));});row.append(b);}
       if(!items.length)row.append(el('span',person?'No devices yet. Sign in to the Home Assistant app on your phone.':'Your login has no person yet. Link one in Settings → People.'));
